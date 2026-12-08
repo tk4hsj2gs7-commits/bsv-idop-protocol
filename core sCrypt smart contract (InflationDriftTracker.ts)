@@ -1,0 +1,182 @@
+import {
+    assert,
+    ByteString,
+    FixedArray,
+    hash256,
+    int2ByteString,
+    len,
+    method,
+    prop,
+    PubKey,
+    Sig,
+    SmartContract,
+    Utils,
+} from 'scrypt-ts';
+
+/**
+ * InflationDriftTracker
+ *
+ * A stateful Bitcoin SV smart contract that tracks the inflationary drift of $1.00 USD
+ * relative to a fixed genesis CPI baseline. Enforces M-of-N oracle threshold signatures,
+ * monotonic timestamps, deterministic integer math for satoshi conversion, and commits
+ * each state update to both the next UTXO state script and an OP_RETURN data output.
+ */
+export class InflationDriftTracker extends SmartContract {
+    // 4-byte Protocol Identifier: "IDOP" (0x49444f50)
+    static readonly PROTOCOL_PREFIX: ByteString = '49444f50';
+    static readonly VERSION: ByteString = '01';
+    static readonly MSG_TYPE_UPDATE: ByteString = '02';
+
+    // Precision scaling constants
+    static readonly INDEX_SCALE: bigint = 1_000_000n;       // 10^6
+    static readonly DRIFT_SCALE: bigint = 100_000_000n;     // 10^8
+    static readonly SATS_PER_BSV: bigint = 100_000_000n;    // 10^8
+
+    // Immutable Oracle Public Keys (3-of-5 Threshold Multisig)
+    @prop()
+    readonly oraclePubKeys: FixedArray<PubKey, 5>;
+
+    // Genesis CPI / Basket Index scaled by 10^6 (e.g., 257.971 -> 257971000n)
+    @prop()
+    readonly baseIndex: bigint;
+
+    // Mutable State Properties carried forward across UTXO transitions
+    @prop(true)
+    currentIndex: bigint;
+
+    @prop(true)
+    latestDriftFactor: bigint; // Scaled by 10^8
+
+    @prop(true)
+    latestSatsPerRealUsd: bigint; // Satoshis needed to equal $1.00 at t_0
+
+    @prop(true)
+    lastTimestamp: bigint;
+
+    constructor(
+        oraclePubKeys: FixedArray<PubKey, 5>,
+        baseIndex: bigint,
+        initialIndex: bigint,
+        initialDriftFactor: bigint,
+        initialSatsPerRealUsd: bigint,
+        genesisTimestamp: bigint
+    ) {
+        super(...arguments);
+        this.oraclePubKeys = oraclePubKeys;
+        this.baseIndex = baseIndex;
+        this.currentIndex = initialIndex;
+        this.latestDriftFactor = initialDriftFactor;
+        this.latestSatsPerRealUsd = initialSatsPerRealUsd;
+        this.lastTimestamp = genesisTimestamp;
+    }
+
+    /**
+     * Updates the on-chain inflationary drift state and emits a standardized OP_RETURN log.
+     *
+     * @param sigs - Array of 3 valid oracle signatures matching the signerIndices
+     * @param signerIndices - Indices (0..4) identifying which 3 oracle keys signed
+     * @param newIndex - Updated CPI / Basket index scaled by 10^6
+     * @param newTimestamp - Current Unix timestamp (must be > lastTimestamp)
+     * @param bsvUsdSpot - Current BSV/USD spot price scaled by 10^6
+     * @param merkleRoot - 32-byte SHA-256 Merkle root of raw off-chain price feeds
+     */
+    @method()
+    public updateDrift(
+        sigs: FixedArray<Sig, 3>,
+        signerIndices: FixedArray<bigint, 3>,
+        newIndex: bigint,
+        newTimestamp: bigint,
+        bsvUsdSpot: bigint,
+        merkleRoot: ByteString
+    ) {
+        // 1. Validate inputs and enforce strict chronological progression
+        assert(newTimestamp > this.lastTimestamp, 'Timestamp must strictly increase');
+        assert(newIndex > 0n, 'Index must be positive');
+        assert(bsvUsdSpot > 0n, 'BSV spot price must be positive');
+        assert(len(merkleRoot) == 32n, 'Merkle root must be 32 bytes');
+
+        // 2. Construct the canonical message signed by the off-chain oracle quorum
+        // Big-endian fixed-width serialization (8 bytes per integer)
+        const signedPayload: ByteString =
+            InflationDriftTracker.PROTOCOL_PREFIX +
+            InflationDriftTracker.VERSION +
+            InflationDriftTracker.MSG_TYPE_UPDATE +
+            this.toBigEndian8(newTimestamp) +
+            this.toBigEndian8(this.baseIndex) +
+            this.toBigEndian8(newIndex) +
+            this.toBigEndian8(bsvUsdSpot) +
+            merkleRoot;
+
+        // 3. Verify 3-of-5 Threshold Signatures (ensuring distinct signers in ascending order)
+        assert(
+            signerIndices[0] < signerIndices[1] && signerIndices[1] < signerIndices[2],
+            'Signer indices must be unique and sorted'
+        );
+
+        for (let i = 0; i < 3; i++) {
+            const idx = signerIndices[i];
+            assert(idx >= 0n && idx < 5n, 'Signer index out of bounds');
+            const pubKey = this.oraclePubKeys[Number(idx)];
+            assert(this.checkSig(sigs[i], pubKey), 'Invalid oracle signature');
+        }
+
+        // 4. Deterministic Drift & Satoshi Peg Calculation
+        // Delta_I = (newIndex * 10^8) / baseIndex
+        const calculatedDrift: bigint =
+            (newIndex * InflationDriftTracker.DRIFT_SCALE) / this.baseIndex;
+
+        // S_real = (Delta_I * 10^6) / bsvUsdSpot
+        // Explanation:
+        //   Nominal USD needed = calculatedDrift / 10^8
+        //   BSV needed = (calculatedDrift / 10^8) / (bsvUsdSpot / 10^6)
+        //   Satoshis needed = BSV needed * 10^8 = (calculatedDrift * 10^6) / bsvUsdSpot
+        const calculatedSats: bigint =
+            (calculatedDrift * InflationDriftTracker.INDEX_SCALE) / bsvUsdSpot;
+
+        assert(calculatedSats > 0n, 'Calculated satoshis underflow');
+
+        // 5. Mutate contract state for the next UTXO output
+        this.currentIndex = newIndex;
+        this.latestDriftFactor = calculatedDrift;
+        this.latestSatsPerRealUsd = calculatedSats;
+        this.lastTimestamp = newTimestamp;
+
+        // 6. Build expected outputs:
+        //    Output 0: Continuation of this stateful contract UTXO (maintaining current balance)
+        //    Output 1: OP_FALSE OP_RETURN binary checkpoint record (0 satoshis)
+        const stateOutput: ByteString = this.buildStateOutput(this.ctx.utxo.value);
+
+        const opReturnData: ByteString =
+            InflationDriftTracker.PROTOCOL_PREFIX +
+            InflationDriftTracker.VERSION +
+            InflationDriftTracker.MSG_TYPE_UPDATE +
+            this.toBigEndian8(newTimestamp) +
+            this.toBigEndian8(this.baseIndex) +
+            this.toBigEndian8(newIndex) +
+            this.toBigEndian8(calculatedDrift) +
+            this.toBigEndian8(bsvUsdSpot) +
+            this.toBigEndian8(calculatedSats) +
+            merkleRoot;
+
+        // OP_FALSE (0x00) OP_RETURN (0x6a) + pushdata
+        const opReturnScript: ByteString = '006a' + Utils.buildPushData(opReturnData);
+        const opReturnOutput: ByteString = Utils.buildOutput(opReturnScript, 0n);
+
+        // 7. Enforce exact transaction output commitment via OP_PUSH_TX
+        const expectedHashOutputs: ByteString = hash256(stateOutput + opReturnOutput);
+        assert(
+            expectedHashOutputs == this.ctx.hashOutputs,
+            'Transaction outputs do not match required IDOP state transition'
+        );
+    }
+
+    /**
+     * Helper: Converts a non-negative bigint into an 8-byte big-endian ByteString.
+     */
+    @method()
+    toBigEndian8(val: bigint): ByteString {
+        // int2ByteString produces little-endian signed magnitude; reverse for big-endian
+        const leBytes: ByteString = int2ByteString(val, 8n);
+        return Utils.reverseByteString(leBytes, 8n);
+    }
+}
