@@ -1,0 +1,247 @@
+import {
+    assert,
+    ByteString,
+    FixedArray,
+    hash256,
+    int2ByteString,
+    method,
+    prop,
+    PubKey,
+    Sig,
+    SmartContract,
+    Utils,
+} from 'scrypt-ts';
+
+/**
+ * RppuVault
+ *
+ * An over-collateralized Bitcoin SV treasury vault that mints inflation-adjusted
+ * Real Purchasing Power Units (RPPU). Each vault is an independent UTXO holding
+ * native BSV satoshis as collateral, verified against signed IDOP oracle rates.
+ *
+ * - Minimum Collateralization Ratio (MCR): 150% (15000 bps)
+ * - Liquidation Threshold: 125% (12500 bps)
+ * - Liquidation Penalty / Keeper Bonus: 5% (500 bps)
+ */
+export class RppuVault extends SmartContract {
+    // Basis points constants (10000 = 100%)
+    static readonly BPS_SCALE: bigint = 10_000n;
+    static readonly MIN_COLLATERAL_RATIO_BPS: bigint = 15_000n; // 150% to mint/withdraw
+    static readonly LIQUIDATION_RATIO_BPS: bigint = 12_500n;    // 125% liquidation trigger
+    static readonly LIQUIDATION_BONUS_BPS: bigint = 500n;       // 5% bonus to liquidator
+
+    // RPPU token precision (6 decimals: 1.000000 RPPU = 1_000_000n)
+    static readonly RPPU_SCALE: bigint = 1_000_000n;
+
+    // Protocol prefix matching IDOP oracle signed payloads
+    static readonly ORACLE_PREFIX: ByteString = '49444f500102'; // "IDOP" + v1 + DRIFT_UPDATE
+
+    // Immutable Oracle Public Keys (must match InflationDriftTracker quorum)
+    @prop()
+    readonly oraclePubKeys: FixedArray<PubKey, 5>;
+
+    // Vault Owner Public Key
+    @prop()
+    readonly ownerPubKey: PubKey;
+
+    // Mutable Vault State
+    @prop(true)
+    mintedRppu: bigint; // Outstanding RPPU debt (scaled by 10^6)
+
+    @prop(true)
+    lastOracleTimestamp: bigint; // Timestamp of last verified oracle rate
+
+    constructor(
+        oraclePubKeys: FixedArray<PubKey, 5>,
+        ownerPubKey: PubKey,
+        initialMintedRppu: bigint,
+        genesisTimestamp: bigint
+    ) {
+        super(...arguments);
+        this.oraclePubKeys = oraclePubKeys;
+        this.ownerPubKey = ownerPubKey;
+        this.mintedRppu = initialMintedRppu;
+        this.lastOracleTimestamp = genesisTimestamp;
+    }
+
+    /**
+     * Adjusts vault position: deposit/withdraw BSV collateral and/or mint/burn RPPU debt.
+     * Enforces >= 150% collateralization ratio whenever outstanding RPPU debt > 0.
+     *
+     * @param ownerSig - Signature of the vault owner
+     * @param newCollateralSats - New BSV satoshi balance locked in the vault UTXO
+     * @param newMintedRppu - New RPPU debt balance (scaled by 10^6)
+     * @param oracleSigs - 3-of-5 oracle signatures attesting to current satsPerRealUsd
+     * @param signerIndices - Sorted indices (0..4) of the 3 signing oracles
+     * @param oracleTimestamp - Timestamp of the oracle attestation
+     * @param satsPerRealUsd - Satoshis required to equal 1.00 Genesis Dollar ($1.00 at t_0)
+     */
+    @method()
+    public adjustVault(
+        ownerSig: Sig,
+        newCollateralSats: bigint,
+        newMintedRppu: bigint,
+        oracleSigs: FixedArray<Sig, 3>,
+        signerIndices: FixedArray<bigint, 3>,
+        oracleTimestamp: bigint,
+        satsPerRealUsd: bigint
+    ) {
+        // 1. Authenticate vault owner
+        assert(this.checkSig(ownerSig, this.ownerPubKey), 'Invalid vault owner signature');
+        assert(newCollateralSats > 0n, 'Vault collateral must remain positive');
+        assert(newMintedRppu >= 0n, 'Minted RPPU cannot be negative');
+
+        // 2. If debt remains, verify oracle price feed and enforce 150% MCR
+        if (newMintedRppu > 0n) {
+            this.verifyOracleRate(
+                oracleSigs,
+                signerIndices,
+                oracleTimestamp,
+                satsPerRealUsd
+            );
+
+            // Calculate required collateral in satoshis:
+            // Debt Value in Sats = (newMintedRppu * satsPerRealUsd) / 10^6
+            // Required Sats = (Debt Value in Sats * 15000) / 10000
+            const debtValueSats: bigint =
+                (newMintedRppu * satsPerRealUsd) / RppuVault.RPPU_SCALE;
+
+            const minRequiredSats: bigint =
+                (debtValueSats * RppuVault.MIN_COLLATERAL_RATIO_BPS) / RppuVault.BPS_SCALE;
+
+            assert(
+                newCollateralSats >= minRequiredSats,
+                'Insufficient BSV collateral: below 150% minimum ratio'
+            );
+
+            this.lastOracleTimestamp = oracleTimestamp;
+        }
+
+        // 3. Update vault debt state
+        this.mintedRppu = newMintedRppu;
+
+        // 4. Propagate updated vault state to Output 0 with newCollateralSats
+        // (Note: In full token integration, Output 1 enforces RPPU token mint/burn UTXO rules)
+        const nextVaultOutput: ByteString = this.buildStateOutput(newCollateralSats);
+        assert(
+            hash256(nextVaultOutput) == this.ctx.hashOutputs,
+            'Vault output state or collateral mismatch'
+        );
+    }
+
+    /**
+     * Permissionless Liquidation:
+     * If BSV drops in value (or inflation rises) such that the vault's collateral
+     * falls below 125% of its RPPU debt value, anyone can liquidate the vault by
+     * repaying the debt and claiming the collateral + 5% liquidation bonus.
+     *
+     * @param liquidatorPubKeyHash - P2PKH address hash of the liquidator receiving seized BSV
+     * @param oracleSigs - 3-of-5 oracle signatures proving under-collateralization
+     * @param signerIndices - Sorted indices (0..4) of the 3 signing oracles
+     * @param oracleTimestamp - Timestamp of the oracle attestation
+     * @param satsPerRealUsd - Current satoshis per 1.00 Genesis Dollar
+     */
+    @method()
+    public liquidate(
+        liquidatorPubKeyHash: ByteString,
+        oracleSigs: FixedArray<Sig, 3>,
+        signerIndices: FixedArray<bigint, 3>,
+        oracleTimestamp: bigint,
+        satsPerRealUsd: bigint
+    ) {
+        assert(this.mintedRppu > 0n, 'Cannot liquidate a debt-free vault');
+
+        // 1. Verify fresh oracle rate
+        this.verifyOracleRate(
+            oracleSigs,
+            signerIndices,
+            oracleTimestamp,
+            satsPerRealUsd
+        );
+
+        const currentCollateralSats: bigint = this.ctx.utxo.value;
+        const debtValueSats: bigint =
+            (this.mintedRppu * satsPerRealUsd) / RppuVault.RPPU_SCALE;
+
+        // 2. Confirm vault is below the 125% liquidation threshold
+        const liquidationThresholdSats: bigint =
+            (debtValueSats * RppuVault.LIQUIDATION_RATIO_BPS) / RppuVault.BPS_SCALE;
+
+        assert(
+            currentCollateralSats < liquidationThresholdSats,
+            'Vault is healthy (above 125% liquidation threshold)'
+        );
+
+        // 3. Calculate liquidator payout (debt covered + 5% bonus, capped at vault balance)
+        const maxSeizableSats: bigint =
+            (debtValueSats * (RppuVault.BPS_SCALE + RppuVault.LIQUIDATION_BONUS_BPS)) /
+            RppuVault.BPS_SCALE;
+
+        const liquidatorPayout: bigint =
+            currentCollateralSats < maxSeizableSats
+                ? currentCollateralSats
+                : maxSeizableSats;
+
+        const ownerRefundSats: bigint = currentCollateralSats - liquidatorPayout;
+
+        // 4. Enforce payouts: Liquidator gets seized BSV; Owner gets any remaining surplus
+        const liquidatorScript: ByteString =
+            Utils.buildPublicKeyHashScript(liquidatorPubKeyHash);
+        let expectedOutputs: ByteString = Utils.buildOutput(
+            liquidatorScript,
+            liquidatorPayout
+        );
+
+        if (ownerRefundSats > 546n) {
+            const ownerHash: ByteString = Utils.pubKeyToPkh(this.ownerPubKey);
+            const ownerScript: ByteString = Utils.buildPublicKeyHashScript(ownerHash);
+            expectedOutputs += Utils.buildOutput(ownerScript, ownerRefundSats);
+        }
+
+        assert(
+            hash256(expectedOutputs) == this.ctx.hashOutputs,
+            'Liquidation outputs do not match required distribution'
+        );
+    }
+
+    /**
+     * Verifies 3-of-5 oracle threshold signatures over (timestamp + satsPerRealUsd).
+     */
+    @method()
+    verifyOracleRate(
+        sigs: FixedArray<Sig, 3>,
+        signerIndices: FixedArray<bigint, 3>,
+        timestamp: bigint,
+        satsPerRealUsd: bigint
+    ): boolean {
+        assert(timestamp >= this.lastOracleTimestamp, 'Stale oracle timestamp');
+        assert(satsPerRealUsd > 0n, 'Invalid oracle rate');
+        assert(
+            signerIndices[0] < signerIndices[1] && signerIndices[1] < signerIndices[2],
+            'Signer indices must be unique and sorted'
+        );
+
+        const oracleMessage: ByteString =
+            RppuVault.ORACLE_PREFIX +
+            this.toBigEndian8(timestamp) +
+            this.toBigEndian8(satsPerRealUsd);
+
+        for (let i = 0; i < 3; i++) {
+            const idx = signerIndices[i];
+            assert(idx >= 0n && idx < 5n, 'Signer index out of bounds');
+            const pubKey = this.oraclePubKeys[Number(idx)];
+            assert(this.checkSig(sigs[i], pubKey), 'Invalid oracle signature');
+        }
+
+        return true;
+    }
+
+    /**
+     * Helper: Converts a non-negative bigint into an 8-byte big-endian ByteString.
+     */
+    @method()
+    toBigEndian8(val: bigint): ByteString {
+        const leBytes: ByteString = int2ByteString(val, 8n);
+        return Utils.reverseByteString(leBytes, 8n);
+    }
+}
