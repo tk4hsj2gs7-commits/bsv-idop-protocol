@@ -1,0 +1,234 @@
+import {
+    assert,
+    ByteString,
+    FixedArray,
+    hash256,
+    int2ByteString,
+    len,
+    method,
+    prop,
+    PubKey,
+    Sig,
+    SmartContract,
+    Utils,
+} from 'scrypt-ts';
+
+/**
+ * EdrtTracker
+ *
+ * Stateful Bitcoin SV smart contract implementing Pillar III: the Ecosystem Debt & Rate
+ * Tracker (EDRT). Audits aggregate locked BSV collateral and total RPPU debt across all
+ * active UTXO vaults, verifies the System-Wide Collateralization Ratio (SCR), computes
+ * autonomous equilibrium Real and Nominal benchmark interest rates via the Fisher identity,
+ * and broadcasts an 86-byte OP_RETURN checkpoint (MSG_TYPE = 0x05).
+ */
+export class EdrtTracker extends SmartContract {
+    // Unified Protocol Magic Bytes: "IDOP" (0x49444f50)
+    static readonly PROTOCOL_PREFIX: ByteString = '49444f50';
+    static readonly VERSION: ByteString = '01';
+    static readonly MSG_TYPE_EDRT: ByteString = '05';
+
+    // Fixed-Point Scaling Constants
+    static readonly BPS_SCALE: bigint = 10_000n;           // 100.00% = 10,000 bps
+    static readonly SCALE_6: bigint = 1_000_000n;          // 10^6 (RPPU debt, Spot price)
+    static readonly DRIFT_SCALE: bigint = 100_000_000n;    // 10^8 (Delta_I & Sats/BSV)
+
+    // Interest Rate Curve Calibration Constants (in Basis Points)
+    static readonly BASE_REAL_RATE_BPS: bigint = 100n;     // R_base = 1.00% (100 bps)
+    static readonly UTIL_SLOPE_BPS: bigint = 400n;         // alpha  = 4.00% at 100% utilization
+    static readonly SOLVENCY_SLOPE_BPS: bigint = 1_000n;   // beta   = 10.00% penalty slope
+    static readonly TARGET_SCR_BPS: bigint = 20_000n;      // SCR_target = 200.00% (20,000 bps)
+
+    // Immutable 3-of-5 Oracle / UTXO Indexer Quorum Public Keys
+    @prop()
+    readonly oraclePubKeys: FixedArray<PubKey, 5>;
+
+    // Protocol Global Debt Ceiling in RPPU (scaled by 10^6)
+    @prop()
+    readonly debtCeilingRppu: bigint;
+
+    // Mutable State Properties carried forward across UTXO transitions
+    @prop(true)
+    totalDebtRppu: bigint;        // Aggregate ecosystem debt scaled by 10^6
+
+    @prop(true)
+    totalCollatSats: bigint;      // Total BSV satoshis locked across all vaults
+
+    @prop(true)
+    latestSystemCrBps: bigint;    // System-Wide Collateralization Ratio in bps
+
+    @prop(true)
+    latestRealRateBps: bigint;    // Equilibrium Real Interest Rate in bps
+
+    @prop(true)
+    latestNomRateBps: bigint;     // Equilibrium Nominal Interest Rate in bps
+
+    @prop(true)
+    lastTimestamp: bigint;
+
+    constructor(
+        oraclePubKeys: FixedArray<PubKey, 5>,
+        debtCeilingRppu: bigint,
+        genesisTimestamp: bigint
+    ) {
+        super(...arguments);
+        assert(debtCeilingRppu > 0n, 'Debt ceiling must be positive');
+
+        this.oraclePubKeys = oraclePubKeys;
+        this.debtCeilingRppu = debtCeilingRppu;
+        this.totalDebtRppu = 0n;
+        this.totalCollatSats = 0n;
+        this.latestSystemCrBps = 0n;
+        this.latestRealRateBps = EdrtTracker.BASE_REAL_RATE_BPS;
+        this.latestNomRateBps = EdrtTracker.BASE_REAL_RATE_BPS;
+        this.lastTimestamp = genesisTimestamp;
+    }
+
+    /**
+     * Publishes a verified Ecosystem Debt & Benchmark Rate checkpoint on-chain.
+     *
+     * @param sigs - 3 valid oracle signatures matching signerIndices
+     * @param signerIndices - Sorted indices (0..4) of the 3 signing oracles
+     * @param newTimestamp - Current Unix epoch timestamp (> lastTimestamp)
+     * @param newTotalDebtRppu - Total active RPPU debt across all vaults (scaled by 10^6)
+     * @param newTotalCollatSats - Total locked BSV satoshis across all vaults
+     * @param driftFactor - Current IDOP Delta_I (scaled by 10^8)
+     * @param bsvUsdSpot - Current BSV/USD spot price (scaled by 10^6)
+     * @param annualizedInflationBps - Trailing annualized IDOP inflation rate in bps (e.g., 350 = 3.50%)
+     * @param utxoSetRoot - 32-byte SHA-256 Merkle root of all active vault UTXOs
+     */
+    @method()
+    public updateRates(
+        sigs: FixedArray<Sig, 3>,
+        signerIndices: FixedArray<bigint, 3>,
+        newTimestamp: bigint,
+        newTotalDebtRppu: bigint,
+        newTotalCollatSats: bigint,
+        driftFactor: bigint,
+        bsvUsdSpot: bigint,
+        annualizedInflationBps: bigint,
+        utxoSetRoot: ByteString
+    ) {
+        // 1. Validate inputs and strict monotonic timestamp progression
+        assert(newTimestamp > this.lastTimestamp, 'Timestamp must strictly increase');
+        assert(newTotalDebtRppu >= 0n && newTotalCollatSats >= 0n, 'Totals cannot be negative');
+        assert(driftFactor > 0n && bsvUsdSpot > 0n, 'Oracle rates must be positive');
+        assert(len(utxoSetRoot) == 32n, 'UTXO set Merkle root must be 32 bytes');
+
+        // 2. Construct canonical payload signed by the 3-of-5 quorum
+        const signedPayload: ByteString =
+            EdrtTracker.PROTOCOL_PREFIX +
+            EdrtTracker.VERSION +
+            EdrtTracker.MSG_TYPE_EDRT +
+            this.toBigEndian8(newTimestamp) +
+            this.toBigEndian8(newTotalDebtRppu) +
+            this.toBigEndian8(newTotalCollatSats) +
+            this.toBigEndian8(driftFactor) +
+            this.toBigEndian8(bsvUsdSpot) +
+            this.toBigEndian8(annualizedInflationBps) +
+            utxoSetRoot;
+
+        // 3. Verify 3-of-5 Threshold Signatures
+        assert(
+            signerIndices[0] < signerIndices[1] && signerIndices[1] < signerIndices[2],
+            'Signer indices must be unique and sorted'
+        );
+
+        for (let i = 0; i < 3; i++) {
+            const idx = signerIndices[i];
+            assert(idx >= 0n && idx < 5n, 'Signer index out of bounds');
+            const pubKey = this.oraclePubKeys[Number(idx)];
+            assert(this.checkSig(sigs[i], pubKey), 'Invalid oracle signature');
+        }
+
+        // 4. Calculate System-Wide Collateralization Ratio (SCR in bps):
+        //    Collateral USD (scaled 10^14) = newTotalCollatSats * bsvUsdSpot
+        //    Debt USD (scaled 10^14)       = newTotalDebtRppu * driftFactor
+        //    SCR_bps = (Collateral USD * 10,000) / Debt USD
+        let systemCrBps: bigint = 999_999n; // Sentinel for debt-free ecosystem
+        if (newTotalDebtRppu > 0n) {
+            const collatUsdScaled: bigint = newTotalCollatSats * bsvUsdSpot;
+            const debtUsdScaled: bigint = newTotalDebtRppu * driftFactor;
+            systemCrBps = (collatUsdScaled * EdrtTracker.BPS_SCALE) / debtUsdScaled;
+        }
+
+        // 5. Calculate Treasury Utilization Ratio U (in bps, capped at 10,000 bps = 100%):
+        let utilBps: bigint =
+            (newTotalDebtRppu * EdrtTracker.BPS_SCALE) / this.debtCeilingRppu;
+        if (utilBps > EdrtTracker.BPS_SCALE) {
+            utilBps = EdrtTracker.BPS_SCALE;
+        }
+
+        // 6. Compute Solvency Deficit Penalty if SCR < TARGET_SCR_BPS (200%):
+        let solvencyPremiumBps: bigint = 0n;
+        if (systemCrBps < EdrtTracker.TARGET_SCR_BPS) {
+            const deficitBps: bigint = EdrtTracker.TARGET_SCR_BPS - systemCrBps;
+            solvencyPremiumBps =
+                (deficitBps * EdrtTracker.SOLVENCY_SLOPE_BPS) / EdrtTracker.BPS_SCALE;
+        }
+
+        // 7. Compute Equilibrium Real Rate R_real (in bps):
+        //    R_real = R_base + (alpha * U) / 10000 + solvencyPremium
+        const utilPremiumBps: bigint =
+            (utilBps * EdrtTracker.UTIL_SLOPE_BPS) / EdrtTracker.BPS_SCALE;
+        const realRateBps: bigint =
+            EdrtTracker.BASE_REAL_RATE_BPS + utilPremiumBps + solvencyPremiumBps;
+
+        // 8. Compute Equilibrium Nominal Rate R_nom via Exact Integer Fisher Equation:
+        //    (1 + R_nom) = (1 + R_real) * (1 + pi_IDOP)
+        //    R_nom_bps = R_real_bps + pi_bps + (R_real_bps * pi_bps) / 10,000
+        let nomRateBps: bigint =
+            realRateBps +
+            annualizedInflationBps +
+            (realRateBps * annualizedInflationBps) / EdrtTracker.BPS_SCALE;
+
+        // Floor nominal rate at 0 bps in extreme deflationary scenarios
+        if (nomRateBps < 0n) {
+            nomRateBps = 0n;
+        }
+
+        // 9. Mutate contract state for the next UTXO output
+        this.totalDebtRppu = newTotalDebtRppu;
+        this.totalCollatSats = newTotalCollatSats;
+        this.latestSystemCrBps = systemCrBps;
+        this.latestRealRateBps = realRateBps;
+        this.latestNomRateBps = nomRateBps;
+        this.lastTimestamp = newTimestamp;
+
+        // 10. Build expected outputs:
+        //     Output 0: Continuation of stateful EdrtTracker UTXO
+        //     Output 1: 86-byte OP_FALSE OP_RETURN checkpoint (MSG_TYPE = 0x05)
+        const stateOutput: ByteString = this.buildStateOutput(this.ctx.utxo.value);
+
+        const opReturnData: ByteString =
+            EdrtTracker.PROTOCOL_PREFIX +
+            EdrtTracker.VERSION +
+            EdrtTracker.MSG_TYPE_EDRT +
+            this.toBigEndian8(newTimestamp) +
+            this.toBigEndian8(newTotalDebtRppu) +
+            this.toBigEndian8(newTotalCollatSats) +
+            this.toBigEndian8(systemCrBps) +
+            this.toBigEndian8(realRateBps) +
+            this.toBigEndian8(nomRateBps) +
+            utxoSetRoot;
+
+        const opReturnScript: ByteString = '006a' + Utils.buildPushData(opReturnData);
+        const opReturnOutput: ByteString = Utils.buildOutput(opReturnScript, 0n);
+
+        // 11. Enforce exact transaction output commitment via OP_PUSH_TX
+        const expectedHashOutputs: ByteString = hash256(stateOutput + opReturnOutput);
+        assert(
+            expectedHashOutputs == this.ctx.hashOutputs,
+            'Transaction outputs do not match required EDRT state transition'
+        );
+    }
+
+    /**
+     * Helper: Converts a non-negative bigint into an 8-byte big-endian ByteString.
+     */
+    @method()
+    toBigEndian8(val: bigint): ByteString {
+        const leBytes: ByteString = int2ByteString(val, 8n);
+        return Utils.reverseByteString(leBytes, 8n);
+    }
+}
