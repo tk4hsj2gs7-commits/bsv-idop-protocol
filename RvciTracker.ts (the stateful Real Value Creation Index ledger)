@@ -1,0 +1,221 @@
+import {
+    assert,
+    ByteString,
+    FixedArray,
+    hash256,
+    int2ByteString,
+    len,
+    method,
+    prop,
+    PubKey,
+    Sig,
+    SmartContract,
+    Utils,
+} from 'scrypt-ts';
+
+/**
+ * RvciTracker
+ *
+ * Stateful Bitcoin SV smart contract implementing Pillar II: the Real Value Creation Index (RVCI).
+ * Tracks nominal economic output (filtered on-chain commerce + macro productivity), deflates it
+ * by the IDOP Inflationary Drift Factor (Delta_I), applies a 144-block Exponential Moving Average
+ * (EMA) to resist wash-trading spikes, and commits each checkpoint to both the singleton UTXO
+ * state script and a standardized 86-byte OP_RETURN payload (MSG_TYPE = 0x04).
+ */
+export class RvciTracker extends SmartContract {
+    // Unified Protocol Magic Bytes: "IDOP" (0x49444f50)
+    static readonly PROTOCOL_PREFIX: ByteString = '49444f50';
+    static readonly VERSION: ByteString = '01';
+    static readonly MSG_TYPE_RVCI: ByteString = '04';
+
+    // Fixed-Point Scaling Constants
+    static readonly SCALE_6: bigint = 1_000_000n;          // 10^6 (USD, Index, Macro Prod)
+    static readonly DRIFT_SCALE: bigint = 100_000_000n;    // 10^8 (Delta_I & Satoshis)
+    static readonly GENESIS_RVCI: bigint = 100_000_000n;   // 100.000000 scaled by 10^6
+
+    // EMA Smoothing Parameters for 144-block (~24h) window: alpha = 2 / (144 + 1) ≈ 0.013793
+    // Scaled by 10^6: 13793 / 1000000
+    static readonly EMA_ALPHA_NUM: bigint = 13_793n;
+    static readonly EMA_ALPHA_DEN: bigint = 1_000_000n;
+
+    // Immutable 3-of-5 Oracle Quorum Public Keys
+    @prop()
+    readonly oraclePubKeys: FixedArray<PubKey, 5>;
+
+    // Genesis Real Output Baseline (scaled by 10^6)
+    @prop()
+    readonly genesisRealOutput: bigint;
+
+    // Output Domain Weights (scaled by 10^6, must sum to 1_000_000n)
+    @prop()
+    readonly onchainWeight: bigint;
+
+    @prop()
+    readonly macroWeight: bigint;
+
+    // Mutable State Properties carried forward across UTXO transitions
+    @prop(true)
+    emaRealOutput: bigint;      // Smoothed V_real_output scaled by 10^6
+
+    @prop(true)
+    latestRvciIndex: bigint;    // RVCI(t_n) scaled by 10^6 (Genesis = 100_000_000n)
+
+    @prop(true)
+    latestSatsPerRvci: bigint;  // Satoshis required to represent 1.00 RVCI unit
+
+    @prop(true)
+    lastTimestamp: bigint;
+
+    constructor(
+        oraclePubKeys: FixedArray<PubKey, 5>,
+        genesisRealOutput: bigint,
+        onchainWeight: bigint,
+        macroWeight: bigint,
+        genesisTimestamp: bigint
+    ) {
+        super(...arguments);
+        assert(genesisRealOutput > 0n, 'Genesis real output must be positive');
+        assert(onchainWeight + macroWeight == RvciTracker.SCALE_6, 'Weights must sum to 10^6');
+
+        this.oraclePubKeys = oraclePubKeys;
+        this.genesisRealOutput = genesisRealOutput;
+        this.onchainWeight = onchainWeight;
+        this.macroWeight = macroWeight;
+        this.emaRealOutput = genesisRealOutput;
+        this.latestRvciIndex = RvciTracker.GENESIS_RVCI;
+        this.latestSatsPerRvci = 0n;
+        this.lastTimestamp = genesisTimestamp;
+    }
+
+    /**
+     * Publishes a verified Real Value Creation Index checkpoint on-chain.
+     *
+     * @param sigs - 3 valid oracle signatures matching signerIndices
+     * @param signerIndices - Sorted indices (0..4) of the 3 signing oracles
+     * @param newTimestamp - Current Unix epoch timestamp (> lastTimestamp)
+     * @param driftFactor - Current IDOP Delta_I scaled by 10^8
+     * @param onchainVolUsd - Fee-weighted settled BSV commerce in USD (scaled by 10^6)
+     * @param macroProdRaw - Off-chain macro productivity index (scaled by 10^6)
+     * @param bsvUsdSpot - Current BSV/USD spot price (scaled by 10^6)
+     * @param auditMerkleRoot - 32-byte SHA-256 root of filtered TXIDs & macro feeds
+     */
+    @method()
+    public updateRvci(
+        sigs: FixedArray<Sig, 3>,
+        signerIndices: FixedArray<bigint, 3>,
+        newTimestamp: bigint,
+        driftFactor: bigint,
+        onchainVolUsd: bigint,
+        macroProdRaw: bigint,
+        bsvUsdSpot: bigint,
+        auditMerkleRoot: ByteString
+    ) {
+        // 1. Validate inputs and strict monotonic timestamp progression
+        assert(newTimestamp > this.lastTimestamp, 'Timestamp must strictly increase');
+        assert(driftFactor > 0n, 'Drift factor must be positive');
+        assert(bsvUsdSpot > 0n, 'BSV spot price must be positive');
+        assert(onchainVolUsd >= 0n && macroProdRaw >= 0n, 'Output metrics cannot be negative');
+        assert(len(auditMerkleRoot) == 32n, 'Audit Merkle root must be 32 bytes');
+
+        // 2. Construct canonical payload signed by the 3-of-5 oracle quorum
+        const signedPayload: ByteString =
+            RvciTracker.PROTOCOL_PREFIX +
+            RvciTracker.VERSION +
+            RvciTracker.MSG_TYPE_RVCI +
+            this.toBigEndian8(newTimestamp) +
+            this.toBigEndian8(driftFactor) +
+            this.toBigEndian8(onchainVolUsd) +
+            this.toBigEndian8(macroProdRaw) +
+            this.toBigEndian8(bsvUsdSpot) +
+            auditMerkleRoot;
+
+        // 3. Verify 3-of-5 Threshold Signatures
+        assert(
+            signerIndices[0] < signerIndices[1] && signerIndices[1] < signerIndices[2],
+            'Signer indices must be unique and sorted'
+        );
+
+        for (let i = 0; i < 3; i++) {
+            const idx = signerIndices[i];
+            assert(idx >= 0n && idx < 5n, 'Signer index out of bounds');
+            const pubKey = this.oraclePubKeys[Number(idx)];
+            assert(this.checkSig(sigs[i], pubKey), 'Invalid oracle signature');
+        }
+
+        // 4. Compute Weighted Nominal Economic Output:
+        //    O_nom = (w1 * V_chain + w2 * V_macro) / 10^6
+        const nominalOutput: bigint =
+            (this.onchainWeight * onchainVolUsd + this.macroWeight * macroProdRaw) /
+            RvciTracker.SCALE_6;
+
+        // 5. Deflate Nominal Output by IDOP Drift Factor (Delta_I) to isolate Real Output:
+        //    V_real = (O_nom * 10^8) / driftFactor
+        const instantRealOutput: bigint =
+            (nominalOutput * RvciTracker.DRIFT_SCALE) / driftFactor;
+
+        // 6. Apply 144-block Exponential Moving Average (EMA) anti-wash-trading filter:
+        //    EMA_new = (alpha * V_real + (1 - alpha) * EMA_prev) / 10^6
+        const oneMinusAlpha: bigint =
+            RvciTracker.EMA_ALPHA_DEN - RvciTracker.EMA_ALPHA_NUM;
+        const smoothedRealOutput: bigint =
+            (RvciTracker.EMA_ALPHA_NUM * instantRealOutput +
+                oneMinusAlpha * this.emaRealOutput) /
+            RvciTracker.EMA_ALPHA_DEN;
+
+        // 7. Compute Normalized RVCI (Genesis = 100.000000 -> 100_000_000n):
+        //    RVCI = (EMA_new * 100_000_000) / genesisRealOutput
+        const calculatedRvci: bigint =
+            (smoothedRealOutput * RvciTracker.GENESIS_RVCI) / this.genesisRealOutput;
+
+        assert(calculatedRvci > 0n, 'Calculated RVCI underflow');
+
+        // 8. Compute Satoshis required to buy 1.00 RVCI unit:
+        //    S_rvci = (RVCI * Delta_I) / (100 * P_bsv) * 10^8
+        //    With RVCI scaled by 10^6, Delta_I by 10^8, P_bsv by 10^6:
+        //    S_rvci = (calculatedRvci * driftFactor) / (100 * bsvUsdSpot)
+        const calculatedSatsPerRvci: bigint =
+            (calculatedRvci * driftFactor) / (100n * bsvUsdSpot);
+
+        // 9. Mutate contract state for the next UTXO output
+        this.emaRealOutput = smoothedRealOutput;
+        this.latestRvciIndex = calculatedRvci;
+        this.latestSatsPerRvci = calculatedSatsPerRvci;
+        this.lastTimestamp = newTimestamp;
+
+        // 10. Build expected outputs:
+        //     Output 0: Continuation of stateful RvciTracker UTXO
+        //     Output 1: 86-byte OP_FALSE OP_RETURN checkpoint (MSG_TYPE = 0x04)
+        const stateOutput: ByteString = this.buildStateOutput(this.ctx.utxo.value);
+
+        const opReturnData: ByteString =
+            RvciTracker.PROTOCOL_PREFIX +
+            RvciTracker.VERSION +
+            RvciTracker.MSG_TYPE_RVCI +
+            this.toBigEndian8(newTimestamp) +
+            this.toBigEndian8(driftFactor) +
+            this.toBigEndian8(onchainVolUsd) +
+            this.toBigEndian8(macroProdRaw) +
+            this.toBigEndian8(calculatedRvci) +
+            this.toBigEndian8(calculatedSatsPerRvci) +
+            auditMerkleRoot;
+
+        const opReturnScript: ByteString = '006a' + Utils.buildPushData(opReturnData);
+        const opReturnOutput: ByteString = Utils.buildOutput(opReturnScript, 0n);
+
+        // 11. Enforce exact transaction output commitment via OP_PUSH_TX
+        const expectedHashOutputs: ByteString = hash256(stateOutput + opReturnOutput);
+        assert(
+            expectedHashOutputs == this.ctx.hashOutputs,
+            'Transaction outputs do not match required RVCI state transition'
+        );
+    }
+
+    /**
+     * Helper: Converts a non-negative bigint into an 8-byte big-endian ByteString.
+     */
+    @method()
+    toBigEndian8(val: bigint): ByteString {
+        const leBytes: ByteString = int2ByteString(val, 8n);
+        return Utils.reverseByteString(leBytes, 8n);
+    }
+}
