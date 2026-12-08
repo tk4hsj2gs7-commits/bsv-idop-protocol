@@ -1,0 +1,59 @@
+Protocol Mathematics Reference Sheet (⁠IDOP⁠ • ⁠RVCI⁠ • ⁠EDRT⁠)
+This reference sheet consolidates all continuous macroeconomic equations, fixed-point integer arithmetic rules for Bitcoin Script (⁠sCrypt⁠), treasury vault collateral formulas, interest rate models, and security bounds across the three-pillar BSV protocol stack.
+1. Fixed-Point Scaling Constants (On-Chain Integer Arithmetic)
+Because Bitcoin Script (⁠sCrypt⁠) operates strictly on signed integers (⁠bigint⁠) with no native floating-point unit, all protocol variables are scaled deterministically prior to serialization or on-chain evaluation:
+Symbol
+Constant Name
+Scaling Factor
+Precision
+Example Representation
+K_{idx}
+INDEX_SCALE
+10^6
+6 decimals
+\text{CPI } 257.971 \rightarrow 257,971,000
+K_{spot}
+SPOT_SCALE
+10^6
+6 decimals
+\$50.25/\text{BSV} \rightarrow 50,250,000
+K_{rppu}
+RPPU_SCALE
+10^6
+6 decimals
+100.50\text{ RPPU} \rightarrow 100,500,000
+K_{\Delta}
+DRIFT_SCALE
+10^8
+8 decimals
+\Delta_I = 1.25791234 \rightarrow 125,791,234
+K_{sat}
+SATS_PER_BSV
+10^8
+8 decimals
+1.00000000\text{ BSV} \rightarrow 100,000,000\text{ sats}
+K_{bps}
+BPS_SCALE
+10^4
+4 decimals
+150.00\% \rightarrow 15,000\text{ bps}
+
+2. Pillar I: Inflationary Drift Oracle (⁠IDOP⁠) Mathematics
+2.1 Continuous Economic Equations
+Let ￼ denote the Genesis Epoch and ￼ denote any subsequent checkpoint timestamp:
+2.2 Exact On-Chain ⁠sCrypt⁠ Integer Formulas
+Given scaled inputs ￼, ￼, and ￼:
+3. Treasury Vault Solvency & Liquidation (⁠RppuVault⁠) Mathematics
+Let ￼ be the native BSV collateral locked in a vault UTXO (in satoshis) and ￼ be the minted debt (scaled by ￼).
+3.1 Valuation & Collateralization Ratio
+3.2 Solvency Thresholds & Minting Limits
+3.3 Liquidation Distribution Math (￼)
+4. Pillar II: Real Value Creation Index (⁠RVCI⁠) Mathematics
+4.1 Fee-Weighted On-Chain Velocity (￼)
+To filter out wash trading, each qualifying transaction ￼ in block window ￼ is weighted by its actual miner fee burned (￼) relative to a baseline economic fee density parameter ￼:
+4.2 Deflated Output & Normalized Index
+5. Pillar III: Ecosystem Debt & Rate Tracker (⁠EDRT⁠) Mathematics
+5.1 Macro Solvency & Leverage Ratios
+Summing across all ￼ active vault UTXOs at epoch ￼:
+5.2 Autonomous Equilibrium Interest Rate Engine
+6. Security Circuit Breakers & Quorum Decay Bounds
