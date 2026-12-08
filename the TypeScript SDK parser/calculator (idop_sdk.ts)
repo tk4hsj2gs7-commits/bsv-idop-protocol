@@ -1,0 +1,485 @@
+/**
+ * @idop/sdk
+ * Starter TypeScript SDK for encoding, decoding, and calculating purchasing power
+ * drift for the BSV Inflationary Drift Oracle Protocol (IDOP).
+ */
+
+export const IDOP_MAGIC = 'IDOP';
+export const IDOP_MAGIC_HEX = '49444f50';
+export const IDOP_VERSION = 1;
+
+export enum IdopMessageType {
+    GENESIS = 0x01,
+    DRIFT_UPDATE = 0x02,
+    DISPUTE = 0x03,
+    RVCI_UPDATE = 0x04,
+    EDRT_UPDATE = 0x05,
+}
+
+export interface IdopCheckpoint {
+    version: number;
+    msgType: IdopMessageType;
+    timestamp: number;          // Unix epoch seconds
+    baseIndex: number;          // e.g., 257.971
+    currentIndex: number;       // e.g., 315.605
+    driftFactor: number;        // e.g., 1.22341271 ($1.2234 nominal needed for $1.00 genesis)
+    bsvUsdSpot: number;         // e.g., 52.40 ($52.40 per BSV)
+    satsPerRealUsd: bigint;     // Satoshis required to match $1.00 genesis purchasing power
+    merkleRoot: string;         // 64-char hex string
+}
+
+export interface RvciCheckpoint {
+    version: number;
+    msgType: IdopMessageType.RVCI_UPDATE;
+    timestamp: number;          // Unix epoch seconds
+    driftFactor: number;        // Current IDOP Delta_I (e.g., 1.2579)
+    onchainVolUsd: number;      // Filtered BSV settled commerce (USD)
+    macroProdRaw: number;       // Off-chain macro productivity index
+    rvciIndex: number;          // Normalized RVCI (Genesis = 100.000000)
+    satsPerRvci: bigint;        // Satoshis required for 1.00 RVCI unit
+    auditMerkleRoot: string;    // 64-char hex string
+}
+
+export interface EdrtCheckpoint {
+    version: number;
+    msgType: IdopMessageType.EDRT_UPDATE;
+    timestamp: number;          // Unix epoch seconds
+    totalDebtRppu: number;      // Aggregate ecosystem RPPU debt
+    totalCollatSats: bigint;    // Total BSV satoshis locked across all vaults
+    systemCrBps: number;        // System Collateral Ratio in bps (20000 = 200%)
+    realRateBps: number;        // Equilibrium Real Rate in bps (250 = 2.50%)
+    nomRateBps: number;         // Equilibrium Nominal Rate in bps (600 = 6.00%)
+    utxoSetRoot: string;        // 64-char hex string
+}
+
+export type MacroProtocolPacket = IdopCheckpoint | RvciCheckpoint | EdrtCheckpoint;
+
+export interface DriftMetrics {
+    nominalEquivalentUsd: number;   // How many nominal dollars today equal $1.00 at genesis
+    retainedPurchasingPower: number; // What $1.00 today buys in genesis dollars (e.g., $0.817)
+    cumulativeInflationPct: number;  // Percentage decay since genesis (e.g., +22.34%)
+    satsPerRealUsd: bigint;
+}
+
+const INDEX_SCALE = 1_000_000n;
+const DRIFT_SCALE = 100_000_000n;
+const BPS_SCALE = 10_000n;
+
+export class IdopSdk {
+    /**
+     * Computes exact inflationary drift metrics and satoshi conversions from raw index values.
+     */
+    static calculateMetrics(
+        baseIndex: number,
+        currentIndex: number,
+        bsvUsdSpot: number
+    ): DriftMetrics {
+        if (baseIndex <= 0 || currentIndex <= 0 || bsvUsdSpot <= 0) {
+            throw new Error('All index and spot price inputs must be strictly positive.');
+        }
+
+        const baseScaled = BigInt(Math.round(baseIndex * 1_000_000));
+        const currScaled = BigInt(Math.round(currentIndex * 1_000_000));
+        const spotScaled = BigInt(Math.round(bsvUsdSpot * 1_000_000));
+
+        // Matches on-chain sCrypt integer arithmetic
+        const driftScaled = (currScaled * DRIFT_SCALE) / baseScaled;
+        const satsPerRealUsd = (driftScaled * INDEX_SCALE) / spotScaled;
+
+        const driftFactor = Number(driftScaled) / 1e8;
+        const retainedPurchasingPower = 1 / driftFactor;
+        const cumulativeInflationPct = (driftFactor - 1) * 100;
+
+        return {
+            nominalEquivalentUsd: Number(driftFactor.toFixed(6)),
+            retainedPurchasingPower: Number(retainedPurchasingPower.toFixed(6)),
+            cumulativeInflationPct: Number(cumulativeInflationPct.toFixed(4)),
+            satsPerRealUsd,
+        };
+    }
+
+    /**
+     * Computes Pillar II (RVCI) metrics matching RvciTracker.ts fixed-point integer math.
+     */
+    static calculateRvciMetrics(params: {
+        onchainVolUsd: number;
+        macroProdRaw: number;
+        onchainWeight: number;      // e.g., 0.40
+        macroWeight: number;        // e.g., 0.60
+        driftFactor: number;
+        prevEmaRealOutput: number;
+        genesisRealOutput: number;
+        bsvUsdSpot: number;
+    }): { rvciIndex: number; emaRealOutput: number; satsPerRvci: bigint } {
+        const w1 = BigInt(Math.round(params.onchainWeight * 1e6));
+        const w2 = BigInt(Math.round(params.macroWeight * 1e6));
+        const volScaled = BigInt(Math.round(params.onchainVolUsd * 1e6));
+        const macroScaled = BigInt(Math.round(params.macroProdRaw * 1e6));
+        const driftScaled = BigInt(Math.round(params.driftFactor * 1e8));
+        const prevEmaScaled = BigInt(Math.round(params.prevEmaRealOutput * 1e6));
+        const genesisScaled = BigInt(Math.round(params.genesisRealOutput * 1e6));
+        const spotScaled = BigInt(Math.round(params.bsvUsdSpot * 1e6));
+
+        const nominalOutput = (w1 * volScaled + w2 * macroScaled) / INDEX_SCALE;
+        const instantRealOutput = (nominalOutput * DRIFT_SCALE) / driftScaled;
+        const smoothedRealOutput =
+            (13_793n * instantRealOutput + (1_000_000n - 13_793n) * prevEmaScaled) /
+            1_000_000n;
+
+        const rvciScaled = (smoothedRealOutput * 100_000_000n) / genesisScaled;
+        const satsPerRvci = (rvciScaled * driftScaled) / (100n * spotScaled);
+
+        return {
+            rvciIndex: Number(rvciScaled) / 1e6,
+            emaRealOutput: Number(smoothedRealOutput) / 1e6,
+            satsPerRvci,
+        };
+    }
+
+    /**
+     * Computes Pillar III (EDRT) systemic solvency & benchmark interest rates matching EdrtTracker.ts.
+     */
+    static calculateEdrtMetrics(params: {
+        totalDebtRppu: number;
+        totalCollatSats: bigint;
+        debtCeilingRppu: number;
+        driftFactor: number;
+        bsvUsdSpot: number;
+        annualizedInflationBps: number;
+    }): { systemCrBps: number; realRateBps: number; nomRateBps: number; debtToProductivityRatio?: number } {
+        const debtScaled = BigInt(Math.round(params.totalDebtRppu * 1e6));
+        const ceilingScaled = BigInt(Math.round(params.debtCeilingRppu * 1e6));
+        const driftScaled = BigInt(Math.round(params.driftFactor * 1e8));
+        const spotScaled = BigInt(Math.round(params.bsvUsdSpot * 1e6));
+        const piBps = BigInt(Math.round(params.annualizedInflationBps));
+
+        let systemCrBps = 999_999n;
+        if (debtScaled > 0n) {
+            const collatUsdScaled = params.totalCollatSats * spotScaled;
+            const debtUsdScaled = debtScaled * driftScaled;
+            systemCrBps = (collatUsdScaled * BPS_SCALE) / debtUsdScaled;
+        }
+
+        let utilBps = (debtScaled * BPS_SCALE) / ceilingScaled;
+        if (utilBps > BPS_SCALE) utilBps = BPS_SCALE;
+
+        let solvencyPremiumBps = 0n;
+        if (systemCrBps < 20_000n) {
+            solvencyPremiumBps = ((20_000n - systemCrBps) * 1_000n) / BPS_SCALE;
+        }
+
+        const utilPremiumBps = (utilBps * 400n) / BPS_SCALE;
+        const realRateBps = 100n + utilPremiumBps + solvencyPremiumBps;
+        let nomRateBps = realRateBps + piBps + (realRateBps * piBps) / BPS_SCALE;
+        if (nomRateBps < 0n) nomRateBps = 0n;
+
+        return {
+            systemCrBps: Number(systemCrBps),
+            realRateBps: Number(realRateBps),
+            nomRateBps: Number(nomRateBps),
+        };
+    }
+
+    /**
+     * Serializes an IDOP checkpoint into a raw hex payload suitable for OP_RETURN.
+     * Total payload size: 86 bytes (excluding optional trailing oracle signature).
+     */
+    static encodePayload(checkpoint: IdopCheckpoint): string {
+        const buffer = new ArrayBuffer(86);
+        const view = new DataView(buffer);
+        const bytes = new Uint8Array(buffer);
+
+        // 0..3: Magic bytes "IDOP"
+        bytes[0] = 0x49;
+        bytes[1] = 0x44;
+        bytes[2] = 0x4f;
+        bytes[3] = 0x50;
+
+        // 4: Version
+        view.setUint8(4, checkpoint.version);
+
+        // 5: Message Type
+        view.setUint8(5, checkpoint.msgType);
+
+        // 6..13: Timestamp (uint64 big-endian)
+        view.setBigUint64(6, BigInt(checkpoint.timestamp), false);
+
+        // 14..21: Base Index scaled by 10^6
+        view.setBigUint64(14, BigInt(Math.round(checkpoint.baseIndex * 1e6)), false);
+
+        // 22..29: Current Index scaled by 10^6
+        view.setBigUint64(22, BigInt(Math.round(checkpoint.currentIndex * 1e6)), false);
+
+        // 30..37: Drift Factor scaled by 10^8
+        view.setBigUint64(30, BigInt(Math.round(checkpoint.driftFactor * 1e8)), false);
+
+        // 38..45: BSV/USD Spot scaled by 10^6
+        view.setBigUint64(38, BigInt(Math.round(checkpoint.bsvUsdSpot * 1e6)), false);
+
+        // 46..53: Satoshis per Real USD
+        view.setBigUint64(46, checkpoint.satsPerRealUsd, false);
+
+        // 54..85: 32-byte Merkle Root
+        const cleanRoot = checkpoint.merkleRoot.replace(/^0x/, '');
+        if (cleanRoot.length !== 64) {
+            throw new Error('Merkle root must be a 32-byte (64-char) hex string.');
+        }
+        for (let i = 0; i < 32; i++) {
+            bytes[54 + i] = parseInt(cleanRoot.slice(i * 2, i * 2 + 2), 16);
+        }
+
+        return Array.from(bytes)
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+    }
+
+    /**
+     * Serializes an RVCI checkpoint (MSG_TYPE 0x04) into an 86-byte OP_RETURN hex string.
+     */
+    static encodeRvciPayload(checkpoint: RvciCheckpoint): string {
+        return this.encodeUnified86Bytes(
+            checkpoint.version,
+            IdopMessageType.RVCI_UPDATE,
+            BigInt(checkpoint.timestamp),
+            BigInt(Math.round(checkpoint.driftFactor * 1e8)),
+            BigInt(Math.round(checkpoint.onchainVolUsd * 1e6)),
+            BigInt(Math.round(checkpoint.macroProdRaw * 1e6)),
+            BigInt(Math.round(checkpoint.rvciIndex * 1e6)),
+            checkpoint.satsPerRvci,
+            checkpoint.auditMerkleRoot
+        );
+    }
+
+    /**
+     * Serializes an EDRT checkpoint (MSG_TYPE 0x05) into an 86-byte OP_RETURN hex string.
+     */
+    static encodeEdrtPayload(checkpoint: EdrtCheckpoint): string {
+        return this.encodeUnified86Bytes(
+            checkpoint.version,
+            IdopMessageType.EDRT_UPDATE,
+            BigInt(checkpoint.timestamp),
+            BigInt(Math.round(checkpoint.totalDebtRppu * 1e6)),
+            checkpoint.totalCollatSats,
+            BigInt(Math.round(checkpoint.systemCrBps)),
+            BigInt(Math.round(checkpoint.realRateBps)),
+            BigInt(Math.round(checkpoint.nomRateBps)),
+            checkpoint.utxoSetRoot
+        );
+    }
+
+    private static encodeUnified86Bytes(
+        version: number,
+        msgType: IdopMessageType,
+        timestamp: bigint,
+        f1: bigint,
+        f2: bigint,
+        f3: bigint,
+        f4: bigint,
+        f5: bigint,
+        rootHex: string
+    ): string {
+        const buffer = new ArrayBuffer(86);
+        const view = new DataView(buffer);
+        const bytes = new Uint8Array(buffer);
+
+        bytes[0] = 0x49; bytes[1] = 0x44; bytes[2] = 0x4f; bytes[3] = 0x50;
+        view.setUint8(4, version);
+        view.setUint8(5, msgType);
+        view.setBigUint64(6, timestamp, false);
+        view.setBigUint64(14, f1, false);
+        view.setBigUint64(22, f2, false);
+        view.setBigUint64(30, f3, false);
+        view.setBigUint64(38, f4, false);
+        view.setBigUint64(46, f5, false);
+
+        const cleanRoot = rootHex.replace(/^0x/, '');
+        if (cleanRoot.length !== 64) {
+            throw new Error('Merkle root must be a 32-byte (64-char) hex string.');
+        }
+        for (let i = 0; i < 32; i++) {
+            bytes[54 + i] = parseInt(cleanRoot.slice(i * 2, i * 2 + 2), 16);
+        }
+
+        return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    /**
+     * Universal decoder: parses any 86-byte IDOP / RVCI / EDRT OP_RETURN payload automatically.
+     */
+    static decodeAnyPayload(hexPayload: string): MacroProtocolPacket {
+        const cleanHex = hexPayload.replace(/^0x/, '').toLowerCase();
+        if (cleanHex.length < 172 || !cleanHex.startsWith(IDOP_MAGIC_HEX)) {
+            throw new Error('Invalid or truncated IDOP/RVCI/EDRT OP_RETURN payload');
+        }
+        const msgType = parseInt(cleanHex.slice(10, 12), 16) as IdopMessageType;
+        if (msgType === IdopMessageType.RVCI_UPDATE) {
+            return this.decodeRvciPayload(cleanHex);
+        }
+        if (msgType === IdopMessageType.EDRT_UPDATE) {
+            return this.decodeEdrtPayload(cleanHex);
+        }
+        return this.decodePayload(cleanHex);
+    }
+
+    /**
+     * Decodes a raw hex OP_RETURN payload (MSG_TYPE 0x01 / 0x02) into an IdopCheckpoint object.
+     */
+    static decodePayload(hexPayload: string): IdopCheckpoint {
+        const cleanHex = hexPayload.replace(/^0x/, '').toLowerCase();
+        if (cleanHex.length < 172) {
+            throw new Error(`Invalid IDOP payload length: expected at least 86 bytes, got ${cleanHex.length / 2}`);
+        }
+
+        if (!cleanHex.startsWith(IDOP_MAGIC_HEX)) {
+            throw new Error('Invalid magic bytes: payload does not start with IDOP (0x49444f50)');
+        }
+
+        const bytes = new Uint8Array(cleanHex.length / 2);
+        for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = parseInt(cleanHex.slice(i * 2, i * 2 + 2), 16);
+        }
+
+        const view = new DataView(bytes.buffer);
+
+        const version = view.getUint8(4);
+        const msgType = view.getUint8(5) as IdopMessageType;
+        const timestamp = Number(view.getBigUint64(6, false));
+        const baseIndex = Number(view.getBigUint64(14, false)) / 1e6;
+        const currentIndex = Number(view.getBigUint64(22, false)) / 1e6;
+        const driftFactor = Number(view.getBigUint64(30, false)) / 1e8;
+        const bsvUsdSpot = Number(view.getBigUint64(38, false)) / 1e6;
+        const satsPerRealUsd = view.getBigUint64(46, false);
+
+        const merkleRoot = Array.from(bytes.slice(54, 86))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+
+        return {
+            version,
+            msgType,
+            timestamp,
+            baseIndex,
+            currentIndex,
+            driftFactor,
+            bsvUsdSpot,
+            satsPerRealUsd,
+            merkleRoot,
+        };
+    }
+
+    /**
+     * Decodes an RVCI checkpoint (MSG_TYPE 0x04).
+     */
+    static decodeRvciPayload(hexPayload: string): RvciCheckpoint {
+        const bytes = this.hexToBytes(hexPayload);
+        const view = new DataView(bytes.buffer);
+        return {
+            version: view.getUint8(4),
+            msgType: IdopMessageType.RVCI_UPDATE,
+            timestamp: Number(view.getBigUint64(6, false)),
+            driftFactor: Number(view.getBigUint64(14, false)) / 1e8,
+            onchainVolUsd: Number(view.getBigUint64(22, false)) / 1e6,
+            macroProdRaw: Number(view.getBigUint64(30, false)) / 1e6,
+            rvciIndex: Number(view.getBigUint64(38, false)) / 1e6,
+            satsPerRvci: view.getBigUint64(46, false),
+            auditMerkleRoot: this.bytesToHex(bytes.slice(54, 86)),
+        };
+    }
+
+    /**
+     * Decodes an EDRT checkpoint (MSG_TYPE 0x05).
+     */
+    static decodeEdrtPayload(hexPayload: string): EdrtCheckpoint {
+        const bytes = this.hexToBytes(hexPayload);
+        const view = new DataView(bytes.buffer);
+        return {
+            version: view.getUint8(4),
+            msgType: IdopMessageType.EDRT_UPDATE,
+            timestamp: Number(view.getBigUint64(6, false)),
+            totalDebtRppu: Number(view.getBigUint64(14, false)) / 1e6,
+            totalCollatSats: view.getBigUint64(22, false),
+            systemCrBps: Number(view.getBigUint64(30, false)),
+            realRateBps: Number(view.getBigUint64(38, false)),
+            nomRateBps: Number(view.getBigUint64(46, false)),
+            utxoSetRoot: this.bytesToHex(bytes.slice(54, 86)),
+        };
+    }
+
+    private static hexToBytes(hex: string): Uint8Array {
+        const cleanHex = hex.replace(/^0x/, '').toLowerCase();
+        if (cleanHex.length < 172 || !cleanHex.startsWith(IDOP_MAGIC_HEX)) {
+            throw new Error('Invalid IDOP protocol payload');
+        }
+        const bytes = new Uint8Array(cleanHex.length / 2);
+        for (let i = 0; i < bytes.length; i++) {
+            bytes[i] = parseInt(cleanHex.slice(i * 2, i * 2 + 2), 16);
+        }
+        return bytes;
+    }
+
+    private static bytesToHex(bytes: Uint8Array): string {
+        return Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    /**
+     * Helper for wallets/apps: converts an amount denominated in Genesis Dollars (RPPU)
+     * into exact satoshis using the latest checkpoint.
+     */
+    static rppuToSatoshis(rppuAmount: number, checkpoint: IdopCheckpoint): bigint {
+        const scaledAmount = BigInt(Math.round(rppuAmount * 1_000_000));
+        return (scaledAmount * checkpoint.satsPerRealUsd) / 1_000_000n;
+    }
+}
+
+// ============================================================================
+// Quick Usage Example (Runnable via ts-node / bun / deno)
+// ============================================================================
+if (typeof require !== 'undefined' && require.main === module) {
+    // Example: Jan 2020 CPI (257.971) vs Current CPI (324.500) at $50.00/BSV
+    const metrics = IdopSdk.calculateMetrics(257.971, 324.500, 50.0);
+    console.log('Calculated Drift Metrics:', metrics);
+
+    const checkpoint: IdopCheckpoint = {
+        version: IDOP_VERSION,
+        msgType: IdopMessageType.DRIFT_UPDATE,
+        timestamp: Math.floor(Date.now() / 1000),
+        baseIndex: 257.971,
+        currentIndex: 324.500,
+        driftFactor: metrics.nominalEquivalentUsd,
+        bsvUsdSpot: 50.0,
+        satsPerRealUsd: metrics.satsPerRealUsd,
+        merkleRoot: 'a3f1c8d9e2b4071569823410fedcba9876543210fedcba9876543210abcdef12',
+    };
+
+    const hex = IdopSdk.encodePayload(checkpoint);
+    console.log('\nEncoded OP_RETURN Hex (86 bytes):\n', hex);
+
+    const decoded = IdopSdk.decodePayload(hex);
+    console.log('\nDecoded Checkpoint:\n', decoded);
+
+    const invoiceSats = IdopSdk.rppuToSatoshis(100, decoded); // 100 Genesis Dollars
+    console.log(`\n100.00 Genesis Dollars (RPPU) = ${invoiceSats.toString()} satoshis`);
+
+    // Example Pillar II (RVCI) & Pillar III (EDRT) Calculations
+    const rvciMetrics = IdopSdk.calculateRvciMetrics({
+        onchainVolUsd: 1_250_000,
+        macroProdRaw: 1_500_000,
+        onchainWeight: 0.4,
+        macroWeight: 0.6,
+        driftFactor: metrics.nominalEquivalentUsd,
+        prevEmaRealOutput: 1_050_000,
+        genesisRealOutput: 1_000_000,
+        bsvUsdSpot: 50.0,
+    });
+    console.log('\nCalculated RVCI Metrics:', rvciMetrics);
+
+    const edrtMetrics = IdopSdk.calculateEdrtMetrics({
+        totalDebtRppu: 250_000,
+        totalCollatSats: 1_350_000_000_000n, // 13,500 BSV locked
+        debtCeilingRppu: 1_000_000,
+        driftFactor: metrics.nominalEquivalentUsd,
+        bsvUsdSpot: 50.0,
+        annualizedInflationBps: 350, // 3.50% annual inflation
+    });
+    console.log('\nCalculated EDRT Metrics:', edrtMetrics);
+}
