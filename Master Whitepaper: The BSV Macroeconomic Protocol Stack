@@ -1,0 +1,103 @@
+Master Whitepaper: The BSV Macroeconomic Protocol Stack (⁠IDOP⁠ • ⁠RVCI⁠ • ⁠EDRT⁠)
+1. Executive Summary & Core Thesis
+Standard stablecoins (USDC, USDT) peg to nominal fiat currency, meaning they silently lose purchasing power every year to inflation. Conversely, holding raw cryptocurrency (BSV, BTC) protects against long-term monetary debasement, but its short-term price volatility makes it impractical for day-to-day payroll, leases, or predictable budgets.
+This protocol stack solves that gap on Bitcoin SV (BSV) by creating an inflation-adjusted unit of account ("flatcoin") and macroeconomic ledger backed by a decentralized Bitcoin treasury. By leveraging BSV's sub-cent transaction fees, UTXO parallelism, and stateful smart contracts (⁠OP_PUSH_TX⁠ via sCrypt), the system evolves from a simple inflation tracker into a complete, transparent, three-pillar on-chain balance sheet:
+1. ⁠IDOP⁠ (Inflationary Drift Oracle Protocol): The Monetary Ruler — tracks the purchasing power decay of ￼ since a fixed genesis baseline (￼).
+2. ⁠RVCI⁠ (Real Value Creation Index): The Output & Productivity Ledger — tracks net real economic output and network value creation deflated by inflation.
+3. ⁠EDRT⁠ (Ecosystem Debt & Rate Tracker): The Credit & Solvency Ledger — audits total locked BSV collateral, systemic leverage, and autonomous equilibrium interest rates.
+2. Pillar I: Inflationary Drift Oracle Protocol (⁠IDOP⁠)
+2.1 Core Mathematics
+Let ￼ be the Genesis Epoch (e.g., January 1, 2020, where ￼). At any subsequent time ￼:
+2.2 Where the Value Comes From
+The protocol itself does not conjure value out of thin air; it acts as an auditable measuring stick and settlement rail:
+￼ In Direct Settlements (Payroll / Leases): Value comes directly from the payer's native BSV wallet, dynamically sized in satoshis at the moment of payment.
+￼ In Transferable ⁠RPPU⁠ Flatcoins: Value comes from over-collateralized BSV Treasury Vaults (⁠RppuVault.ts⁠), where minters lock ￼ worth of native Layer-1 BSV to issue ⁠RPPU⁠ tokens without selling their long-term BSV upside.
+3. Pillar II: Real Value Creation Index (⁠RVCI⁠)
+While ⁠IDOP⁠ is defensive (measuring the fiat ruler shrinking), ⁠RVCI⁠ is offensive (measuring real human and network productivity growing).
+4. Pillar III: Ecosystem Debt & Rate Tracker (⁠EDRT⁠)
+⁠EDRT⁠ completes the macro balance sheet by scanning all active UTXO vaults to track liabilities and autonomously compute benchmark interest rates:
+5. Technical Architecture & Unified ⁠OP_RETURN⁠ Schema
+5.1 Layered System Diagram
+5.2 Unified 86-Byte Binary Packet Structure (⁠0x49444f50⁠)
+All three protocol pillars share a single deterministic big-endian binary layout so SPV wallets and smart contracts can parse them with one library (⁠@idop/sdk⁠):
+Bytes
+Field
+MSG_TYPE 0x02 (IDOP)
+MSG_TYPE 0x04 (RVCI)
+MSG_TYPE 0x05 (EDRT)
+0 - 3
+PREFIX
+0x49444f50 ("IDOP")
+0x49444f50 ("IDOP")
+0x49444f50 ("IDOP")
+4
+VERSION
+0x01
+0x01
+0x01
+5
+MSG_TYPE
+0x02 (Drift Update)
+0x04 (Value Creation)
+0x05 (Debt & Rates)
+6 - 13
+TIMESTAMP
+Unix Epoch (uint64)
+Unix Epoch (uint64)
+Unix Epoch (uint64)
+14 - 21
+METRIC_A
+BASE_INDEX (\times 10^6)
+DRIFT_FACTOR (\times 10^8)
+TOTAL_DEBT_RPPU (\times 10^6)
+22 - 29
+METRIC_B
+CURR_INDEX (\times 10^6)
+ONCHAIN_VOL_USD (\times 10^6)
+TOTAL_COLLAT_SATS
+30 - 37
+METRIC_C
+DRIFT_FACTOR (\times 10^8)
+MACRO_PROD_RAW (\times 10^6)
+SYSTEM_CR_BPS
+38 - 45
+METRIC_D
+BSV_USD_SPOT (\times 10^6)
+RVCI_INDEX (\times 10^6)
+REAL_RATE_BPS
+46 - 53
+SETTLEMENT
+SATS_PER_REAL_USD
+SATS_PER_RVCI
+NOM_RATE_BPS
+54 - 85
+ROOT
+Feed Merkle Root (32B)
+Audit TXID Root (32B)
+Active Vault UTXO Root (32B)
+
+6. Why Bitcoin SV vs. Existing Flatcoin Projects (Nuon, FPI, Spot)
+While inflation-adjusted tokens exist on Ethereum/EVM chains, implementing this stack natively on BSV provides five distinct architectural advantages:
+1. Pure Data Primitive First: Contracts can read the ⁠IDOP⁠ state UTXO and settle directly in native satoshis without needing to mint a synthetic token or use a DEX.
+2. Sub-Cent Streaming Economics: Fractions-of-a-cent fees enable per-second streaming payroll, API micro-billing, and IoT utility pricing adjusted for inflation in real time.
+3. UTXO Parallelism: Every ⁠RppuVault⁠ is an independent UTXO—thousands of vaults can be minted or liquidated simultaneously without global EVM state bottlenecks.
+4. True SPV Verification: Mobile wallets can verify drift rates, productivity metrics, and system solvency using only 80-byte block headers and Merkle proofs—zero centralized RPC trust required.
+5. Native Proof-of-Work Treasury: Backed directly by unencumbered Layer-1 BSV satoshis rather than wrapped tokens or custodial bridges.
+7. Programmable Financial Products Enabled by the Stack
+￼ Automated COLA Payroll & Subscriptions: Streaming wages, freelance retainers, and SaaS APIs denominated in ⁠RPPU⁠ that automatically adjust satoshi payouts every block.
+￼ On-Chain "Crypto-TIPS" & Pension Trusts: Time-locked BSV vaults guaranteeing a real, inflation-beating return over multi-year horizons.
+￼ Purchasing-Power Mortgages & Commercial Leases: Multi-year loans and leases denominated in ⁠RPPU⁠, eliminating the nominal inflation risk premium baked into traditional 30-year rates.
+￼ Inflation Swaps: Bilateral BSV escrow derivatives allowing businesses to swap fixed nominal rates against realized ⁠IDOP⁠ drift.
+￼ GDP / Productivity Coins (⁠RVCI-Token⁠): Tokens pegged to real economic productivity that appreciate in purchasing power as network commerce and technology scale.
+￼ Milestone-Gated Venture / Grant Vaults: Smart contracts that release funding tranches only when ⁠RVCI⁠ proves net real economic value creation occurred.
+8. Open-Source Codebase & Implementation Roadmap
+The complete starter codebase has been architected as an open-source monorepo (⁠MIT⁠ / ⁠Open BSV⁠ license):
+￼ ⁠InflationDriftTracker.ts⁠: Stateful sCrypt oracle contract enforcing 3-of-5 threshold signatures, monotonic timestamps, and dual UTXO + ⁠OP_RETURN⁠ state transitions.
+￼ ⁠RppuVault.ts⁠: Over-collateralized BSV treasury vault enforcing a ⁠150%⁠ minimum collateralization ratio (⁠adjustVault⁠) and permissionless liquidations below ⁠125%⁠ with a ⁠5%⁠ keeper bonus (⁠liquidate⁠).
+￼ ⁠idop_sdk.ts⁠: Zero-dependency TypeScript SDK for computing drift metrics, encoding/decoding 86-byte ⁠OP_RETURN⁠ hex payloads, and converting ⁠RPPU⁠ to satoshis.
+￼ ⁠index.html⁠: Interactive browser simulator and explorer for testing CPI drift, BSV spot crashes, ⁠OP_RETURN⁠ hex serialization, and vault liquidations.
+4-Phase Execution Path
+1. Phase 1 (Weeks 1–4): Deploy ⁠InflationDriftTracker⁠ on BSV Testnet with a reference CPI + BSV/USD oracle node.
+2. Phase 2 (Weeks 5–8): Upgrade to a decentralized 3-of-5 oracle quorum, publish ⁠@idop/sdk⁠, and launch the public explorer.
+3. Phase 3 (Weeks 9–14): Deploy ⁠RppuVault⁠ on Mainnet alongside open-source liquidation keeper bots.
+4. Phase 4 (Month 4+): Activate ⁠RVCI⁠ and ⁠EDRT⁠ checkpoints and integrate ⁠RPPU⁠ billing into BSV wallets and merchant APIs.
