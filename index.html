@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>BSV Macro Protocol — Live Real-Time RPPU & Treasury Terminal</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter & JetBrains Mono Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    },
+                    colors: {
+                        bsv: {
+                            500: '#EAB300',
+                            600: '#CA9A00',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            background-color: #050811;
+            background-image:
+                radial-gradient(ellipse 80% 50% at 50% -15%, rgba(234, 179, 0, 0.12), transparent),
+                radial-gradient(ellipse 60% 40% at 85% 20%, rgba(14, 165, 233, 0.08), transparent);
+        }
+        .glass-card {
+            background: linear-gradient(180deg, rgba(15, 23, 42, 0.78) 0%, rgba(9, 13, 26, 0.88) 100%);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.65), inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+        }
+        .tabular-nums {
+            font-variant-numeric: tabular-nums;
+        }
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+            cursor: pointer;
+        }
+        input[type="range"]::-webkit-slider-runnable-track {
+            height: 7px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, #1e293b 0%, #334155 100%);
+            border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            height: 22px;
+            width: 22px;
+            border-radius: 50%;
+            background: radial-gradient(circle at 35% 35%, #fde047, #eab308);
+            border: 2px solid #090d1a;
+            margin-top: -8px;
+            box-shadow: 0 0 14px rgba(234, 179, 0, 0.55);
+            transition: transform 0.12s ease, box-shadow 0.12s ease;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.15);
+            box-shadow: 0 0 20px rgba(234, 179, 0, 0.85);
+        }
+    </style>
+</head>
+<body class="text-slate-100 font-sans antialiased min-h-screen selection:bg-amber-500/30 selection:text-amber-200">
+
+    <!-- Top Navigation Bar -->
+    <header class="border-b border-slate-800/70 bg-slate-950/75 backdrop-blur-xl sticky top-0 z-30">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 sm:h-16 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400/20 to-amber-600/10 border border-amber-400/40 flex items-center justify-center text-amber-400 font-mono font-bold text-lg shadow-inner">
+                    ₿
+                </div>
+                <div>
+                    <h1 class="text-base sm:text-lg font-bold tracking-tight text-white flex items-center gap-2">
+                        BSV Macro Protocol
+                        <span id="live-status-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                            <span id="live-status-text">LIVE FEED</span>
+                        </span>
+                    </h1>
+                    <p class="text-xs text-slate-400 hidden sm:block">Real-Time Purchasing Power (<span class="text-slate-300">RPPU</span>) • <span class="text-slate-300">IDOP</span> • <span class="text-slate-300">RVCI</span> • <span class="text-slate-300">EDRT</span></p>
+                </div>
+            </div>
+
+            <!-- Live Sync & Preset Scenario Controls -->
+            <div class="flex items-center gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-slate-800/90">
+                <button onclick="syncLiveFeeds(true)" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 transition flex items-center gap-1.5">
+                    <span>↻</span> Live Market
+                </button>
+                <button onclick="applyScenario('genesis')" class="px-2.5 py-1.5 text-xs font-medium rounded-lg hover:bg-slate-800 text-slate-300 hover:text-white transition">
+                    2020 Base
+                </button>
+                <button onclick="applyScenario('crash')" class="px-2.5 py-1.5 text-xs font-medium rounded-lg hover:bg-rose-950/80 text-rose-300 transition">
+                    Crash Test
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- Toast Notification Banner -->
+    <div id="toast" class="fixed bottom-5 right-5 z-50 hidden max-w-sm bg-slate-900/95 backdrop-blur-md border border-slate-700 text-slate-100 px-4 py-3 rounded-2xl shadow-2xl flex items-center gap-3 transition-all">
+        <span id="toast-icon" class="text-amber-400 text-lg">ℹ️</span>
+        <p id="toast-msg" class="text-sm font-medium"></p>
+    </div>
+
+    <!-- Main Dashboard Container -->
+    <main class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+
+        <!-- Hero Macro Strip: 3-Pillar Live Telemetry (IDOP • RVCI • EDRT) -->
+        <section class="glass-card border border-slate-800/80 rounded-2xl p-4 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+                <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/25">3-PILLAR LEDGER</span>
+                <span id="feed-timestamp" class="text-xs sm:text-sm text-slate-300">Connecting to live WhatsOnChain & CoinGecko feeds...</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-4 sm:gap-6 text-xs font-mono">
+                <div class="flex items-center gap-2">
+                    <span class="text-slate-500">IDOP DRIFT:</span>
+                    <span id="strip-drift" class="text-amber-400 font-semibold tabular-nums">1.2579×</span>
+                </div>
+                <div class="h-3.5 w-px bg-slate-800 hidden sm:block"></div>
+                <div class="flex items-center gap-2">
+                    <span class="text-slate-500">RVCI OUTPUT:</span>
+                    <span id="strip-rvci" class="text-emerald-400 font-semibold tabular-nums">114.82</span>
+                </div>
+                <div class="h-3.5 w-px bg-slate-800 hidden sm:block"></div>
+                <div class="flex items-center gap-2">
+                    <span class="text-slate-500">EDRT BENCHMARK:</span>
+                    <span id="strip-edrt" class="text-sky-400 font-semibold tabular-nums">2.10% Real / 5.67% Nom</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Top KPI Summary Cards -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <!-- Card 1: Nominal Equivalent -->
+            <div class="glass-card border border-slate-800/80 hover:border-amber-500/30 transition rounded-2xl p-5 relative overflow-hidden">
+                <div class="absolute top-0 inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-amber-400/60 to-transparent"></div>
+                <div class="flex items-center justify-between text-xs font-medium text-slate-400 uppercase tracking-wider">
+                    <span>1.00 Genesis Dollar</span>
+                    <span class="text-amber-400 font-mono bg-amber-500/10 px-2 py-0.5 rounded">RPPU</span>
+                </div>
+                <div class="mt-3 flex items-baseline gap-2.5">
+                    <span id="kpi-nominal" class="text-2xl sm:text-3xl font-bold font-mono text-white tabular-nums">$1.2579</span>
+                    <span id="kpi-inflation-pct" class="text-xs font-mono px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 tabular-nums">+25.79%</span>
+                </div>
+                <p class="mt-2 text-xs text-slate-400">Nominal USD needed today for 2020 parity</p>
+            </div>
+
+            <!-- Card 2: Purchasing Power Decay -->
+            <div class="glass-card border border-slate-800/80 hover:border-rose-500/30 transition rounded-2xl p-5 relative overflow-hidden">
+                <div class="absolute top-0 inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-rose-500/60 to-transparent"></div>
+                <div class="flex items-center justify-between text-xs font-medium text-slate-400 uppercase tracking-wider">
+                    <span>$1.00 Fiat Cash Value</span>
+                    <span class="text-rose-400 font-mono bg-rose-500/10 px-2 py-0.5 rounded">DECAY</span>
+                </div>
+                <div class="mt-3 flex items-baseline gap-2">
+                    <span id="kpi-purchasing-power" class="text-2xl sm:text-3xl font-bold font-mono text-rose-400 tabular-nums">$0.7950</span>
+                    <span class="text-xs text-slate-500 font-mono">in 2020 USD</span>
+                </div>
+                <p class="mt-2 text-xs text-slate-400">Purchasing power lost holding unadjusted fiat</p>
+            </div>
+
+            <!-- Card 3: Oracle Satoshi Peg -->
+            <div class="glass-card border border-slate-800/80 hover:border-sky-500/30 transition rounded-2xl p-5 relative overflow-hidden">
+                <div class="absolute top-0 inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-sky-400/60 to-transparent"></div>
+                <div class="flex items-center justify-between text-xs font-medium text-slate-400 uppercase tracking-wider">
+                    <span>Oracle Satoshi Peg</span>
+                    <span class="text-sky-400 font-mono bg-sky-500/10 px-2 py-0.5 rounded">S_real</span>
+                </div>
+                <div class="mt-3 flex items-baseline gap-2">
+                    <span id="kpi-sats-per-rppu" class="text-2xl sm:text-3xl font-bold font-mono text-sky-400 tabular-nums">2,515,800</span>
+                    <span class="text-xs text-slate-400 font-mono">sats</span>
+                </div>
+                <p id="kpi-live-bsv-sub" class="mt-2 text-xs text-slate-400 tabular-nums">At live BSV spot: $50.00 / BSV</p>
+            </div>
+
+            <!-- Card 4: Vault Health Status -->
+            <div class="glass-card border border-slate-800/80 hover:border-emerald-500/30 transition rounded-2xl p-5 relative overflow-hidden">
+                <div class="absolute top-0 inset-x-0 h-0.5 bg-gradient-to-r from-transparent via-emerald-400/60 to-transparent"></div>
+                <div class="flex items-center justify-between text-xs font-medium text-slate-400 uppercase tracking-wider">
+                    <span>Treasury Vault Ratio</span>
+                    <span id="kpi-vault-badge" class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">HEALTHY</span>
+                </div>
+                <div class="mt-3 flex items-baseline gap-2">
+                    <span id="kpi-collateral-ratio" class="text-2xl sm:text-3xl font-bold font-mono text-emerald-400 tabular-nums">200.0%</span>
+                    <span class="text-xs text-slate-400 font-mono">(Min 150%)</span>
+                </div>
+                <p id="kpi-liquidation-price" class="mt-2 text-xs text-slate-400 tabular-nums">Liquidation trigger: &lt; $31.45 / BSV</p>
+            </div>
+        </section>
+
+        <!-- Reality Lens Section: Major World Assets Priced in Honest RPPU -->
+        <section class="glass-card border border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-3.5">
+                <div>
+                    <h2 class="text-base font-semibold text-white flex items-center gap-2">
+                        <span>Reality Lens: Live Assets Priced in Honest RPPU</span>
+                        <span class="text-[11px] font-mono text-amber-400 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">INFLATION-ADJUSTED</span>
+                    </h2>
+                    <p class="text-xs text-slate-400">Stripping out US Dollar currency shrinkage to reveal true real-term market prices</p>
+                </div>
+                <span class="text-[11px] font-mono text-slate-400">Auto-refreshes every 60s</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                <!-- BSV Live -->
+                <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4 space-y-1">
+                    <div class="flex justify-between items-center text-xs font-mono">
+                        <span class="text-slate-300 font-semibold">Bitcoin SV (BSV)</span>
+                        <span class="text-emerald-400 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10">LIVE API</span>
+                    </div>
+                    <div id="asset-bsv-rppu" class="text-xl font-bold font-mono text-amber-400 tabular-nums">39.75 RPPU</div>
+                    <div id="asset-bsv-usd" class="text-xs font-mono text-slate-500 tabular-nums">Nominal: $50.00 USD</div>
+                </div>
+
+                <!-- BTC Live -->
+                <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4 space-y-1">
+                    <div class="flex justify-between items-center text-xs font-mono">
+                        <span class="text-slate-300 font-semibold">Bitcoin (BTC)</span>
+                        <span class="text-emerald-400 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10">LIVE API</span>
+                    </div>
+                    <div id="asset-btc-rppu" class="text-xl font-bold font-mono text-amber-400 tabular-nums">75,523 RPPU</div>
+                    <div id="asset-btc-usd" class="text-xs font-mono text-slate-500 tabular-nums">Nominal: $95,000 USD</div>
+                </div>
+
+                <!-- Gold Reference -->
+                <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4 space-y-1">
+                    <div class="flex justify-between items-center text-xs font-mono">
+                        <span class="text-slate-300 font-semibold">Gold (1 oz XAU)</span>
+                        <span class="text-slate-400 text-[10px] px-1.5 py-0.5 rounded bg-slate-800">MACRO REF</span>
+                    </div>
+                    <div id="asset-gold-rppu" class="text-xl font-bold font-mono text-amber-400 tabular-nums">2,146 RPPU</div>
+                    <div id="asset-gold-usd" class="text-xs font-mono text-slate-500 tabular-nums">Nominal: $2,700 USD</div>
+                </div>
+
+                <!-- US Median Home Reference -->
+                <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4 space-y-1">
+                    <div class="flex justify-between items-center text-xs font-mono">
+                        <span class="text-slate-300 font-semibold">US Median Home</span>
+                        <span class="text-slate-400 text-[10px] px-1.5 py-0.5 rounded bg-slate-800">FRED REF</span>
+                    </div>
+                    <div id="asset-home-rppu" class="text-xl font-bold font-mono text-amber-400 tabular-nums">333,890 RPPU</div>
+                    <div id="asset-home-usd" class="text-xs font-mono text-slate-500 tabular-nums">Nominal: $420,000 USD</div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Two-Column Interactive Workspace -->
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6">
+
+            <!-- Left Column (5 cols): Oracle Controls, Instant Converter & Chart -->
+            <div class="lg:col-span-5 space-y-6">
+
+                <!-- Oracle Parameter Sliders -->
+                <div class="glass-card border border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-5">
+                    <div class="flex items-center justify-between border-b border-slate-800/80 pb-3.5">
+                        <div>
+                            <h2 class="text-base font-semibold text-white">1. Macro Oracle Controls</h2>
+                            <p class="text-xs text-slate-400">Live feed auto-updates; drag sliders to stress-test</p>
+                        </div>
+                        <span class="text-xs font-mono text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/20">3-of-5 Signed</span>
+                    </div>
+
+                    <!-- Current CPI Slider -->
+                    <div class="space-y-2">
+                        <div class="flex justify-between items-center">
+                            <label for="slider-cpi" class="text-sm font-medium text-slate-300">Consumer Price Index (CPI)</label>
+                            <span id="label-cpi" class="font-mono text-sm font-semibold text-amber-400 bg-slate-950/90 px-2.5 py-1 rounded-lg border border-slate-800 tabular-nums">324.500</span>
+                        </div>
+                        <input id="slider-cpi" type="range" min="240" max="450" step="0.5" value="324.5" class="w-full">
+                        <div class="flex justify-between text-[11px] font-mono text-slate-500">
+                            <span>240 (Deflation)</span>
+                            <span>258 (2020 Base)</span>
+                            <span>324 (Now)</span>
+                            <span>450 (+74%)</span>
+                        </div>
+                    </div>
+
+                    <!-- BSV/USD Spot Slider -->
+                    <div class="space-y-2 pt-1">
+                        <div class="flex justify-between items-center">
+                            <label for="slider-bsv" class="text-sm font-medium text-slate-300">BSV / USD Market Price</label>
+                            <span id="label-bsv" class="font-mono text-sm font-semibold text-sky-400 bg-slate-950/90 px-2.5 py-1 rounded-lg border border-slate-800 tabular-nums">$50.00</span>
+                        </div>
+                        <input id="slider-bsv" type="range" min="15" max="250" step="0.5" value="50" class="w-full">
+                        <div class="flex justify-between text-[11px] font-mono text-slate-500">
+                            <span>$15</span>
+                            <span>$50</span>
+                            <span>$125</span>
+                            <span>$250</span>
+                        </div>
+                    </div>
+
+                    <!-- Instant Purchasing Power & Satoshi Converter -->
+                    <div class="bg-slate-950/80 border border-slate-800/90 rounded-xl p-3.5 space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-mono uppercase tracking-wider text-slate-400">Instant Value Converter</span>
+                            <span class="text-[11px] font-mono text-slate-500">Base: Jan 2020 = 257.971</span>
+                        </div>
+                        <div class="grid grid-cols-3 gap-2 items-center">
+                            <div class="col-span-1">
+                                <label class="text-[10px] text-slate-500 block mb-1">Amount (RPPU)</label>
+                                <input id="conv-rppu" type="number" min="1" value="100" oninput="updateConverter()" class="w-full bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-sm font-mono text-amber-300 focus:outline-none focus:border-amber-500 tabular-nums">
+                            </div>
+                            <div class="col-span-1 bg-slate-900/60 rounded-lg px-2.5 py-1.5 border border-slate-800/80">
+                                <span class="text-[10px] text-slate-500 block">Nominal USD</span>
+                                <span id="conv-usd" class="text-sm font-mono font-semibold text-white tabular-nums">$125.79</span>
+                            </div>
+                            <div class="col-span-1 bg-slate-900/60 rounded-lg px-2.5 py-1.5 border border-slate-800/80">
+                                <span class="text-[10px] text-slate-500 block">BSV Settlement</span>
+                                <span id="conv-bsv" class="text-sm font-mono font-semibold text-sky-400 tabular-nums">2.5158 BSV</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Purchasing Power Curve Visualizer -->
+                <div class="glass-card border border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <h2 class="text-base font-semibold text-white">2. Purchasing Power Trajectory</h2>
+                            <p class="text-xs text-slate-400">10-year projection (@ 3.5% annual inflation)</p>
+                        </div>
+                        <div class="flex items-center gap-3 text-[11px] font-mono">
+                            <span class="flex items-center gap-1.5 text-amber-400"><span class="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block"></span>1 RPPU</span>
+                            <span class="flex items-center gap-1.5 text-rose-400"><span class="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block"></span>$1 Cash</span>
+                        </div>
+                    </div>
+                    <div class="relative w-full h-48 bg-slate-950/90 rounded-xl border border-slate-800/90 p-2">
+                        <canvas id="driftCanvas" class="w-full h-full block"></canvas>
+                    </div>
+                </div>
+
+                <!-- Collapsible Binary OP_RETURN Hex Inspector -->
+                <details class="glass-card border border-slate-800/80 rounded-2xl p-5 group">
+                    <summary class="flex items-center justify-between cursor-pointer list-none">
+                        <div>
+                            <h2 class="text-sm font-semibold text-white flex items-center gap-2">
+                                <span>3. On-Chain OP_RETURN Data Packet</span>
+                                <span class="text-[11px] font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">86 Bytes</span>
+                            </h2>
+                            <p class="text-xs text-slate-400 mt-0.5">Tap to inspect raw Layer-1 hex payload</p>
+                        </div>
+                        <span class="text-xs font-mono text-amber-400 group-open:rotate-180 transition-transform">▼</span>
+                    </summary>
+
+                    <div class="mt-4 pt-4 border-t border-slate-800/80 space-y-3">
+                        <div class="flex justify-end">
+                            <button onclick="copyHexPayload()" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+                                Copy 86-Byte Hex
+                            </button>
+                        </div>
+                        <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 font-mono text-xs break-all leading-relaxed">
+                            <span class="text-amber-400 font-semibold" title="Magic Prefix: IDOP">49444f50</span><span class="text-emerald-400" title="Version 1 & MsgType 2">0102</span><span id="hex-body" class="text-slate-300"></span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2 text-[11px] font-mono text-slate-400">
+                            <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-amber-400"></span><span>0-3: Magic ("IDOP")</span></div>
+                            <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-emerald-400"></span><span>4-5: Ver 1 / Update</span></div>
+                            <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-slate-400"></span><span>6-53: Rates & Sats</span></div>
+                            <div class="flex items-center gap-2"><span class="w-2 h-2 rounded-sm bg-purple-400"></span><span>54-85: Merkle Root</span></div>
+                        </div>
+                    </div>
+                </details>
+
+            </div>
+
+            <!-- Right Column (7 cols): Interactive BSV Treasury Vault -->
+            <div class="lg:col-span-7 space-y-6">
+
+                <div class="glass-card border border-slate-800/80 rounded-2xl p-5 sm:p-6 space-y-6">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-4">
+                        <div>
+                            <h2 class="text-lg font-semibold text-white flex items-center gap-2">
+                                <span>4. BSV Treasury Vault</span>
+                                <code class="text-amber-400 font-mono text-xs bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">RppuVault.ts</code>
+                            </h2>
+                            <p class="text-xs text-slate-400 mt-0.5">Lock native BSV to mint inflation-proof RPPU flatcoins (150% Min / 125% Liq)</p>
+                        </div>
+                        <div class="text-left sm:text-right bg-slate-950/70 px-3 py-1.5 rounded-xl border border-slate-800/80">
+                            <span class="text-[10px] uppercase tracking-wider text-slate-500 block">Singleton UTXO</span>
+                            <span class="font-mono text-xs text-slate-300">txid:8f9a...3c1e:0</span>
+                        </div>
+                    </div>
+
+                    <!-- Vault Position Metrics Grid -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                        <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4">
+                            <span class="text-xs text-slate-400 block">Locked Collateral</span>
+                            <span id="vault-bsv-amount" class="text-xl font-bold font-mono text-white mt-1 block tabular-nums">5.0316 BSV</span>
+                            <span id="vault-bsv-usd" class="text-xs font-mono text-slate-400 mt-0.5 block tabular-nums">≈ $251.58 USD</span>
+                        </div>
+                        <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4">
+                            <span class="text-xs text-slate-400 block">Minted Debt</span>
+                            <span id="vault-rppu-debt" class="text-xl font-bold font-mono text-amber-400 mt-1 block tabular-nums">100.00 RPPU</span>
+                            <span id="vault-debt-usd" class="text-xs font-mono text-slate-400 mt-0.5 block tabular-nums">≈ $125.79 USD</span>
+                        </div>
+                        <div class="bg-slate-950/85 border border-slate-800/90 rounded-xl p-4">
+                            <span class="text-xs text-slate-400 block">Available to Mint</span>
+                            <span id="vault-mintable" class="text-xl font-bold font-mono text-emerald-400 mt-1 block tabular-nums">+33.33 RPPU</span>
+                            <span class="text-xs font-mono text-slate-400 mt-0.5 block">Up to 150% MCR</span>
+                        </div>
+                    </div>
+
+                    <!-- Collateral Health Bar -->
+                    <div class="space-y-2.5 bg-slate-950/75 p-4 rounded-xl border border-slate-800/90">
+                        <div class="flex justify-between items-center text-xs font-mono">
+                            <span class="text-slate-400">Vault Solvency & Liquidation Gauge</span>
+                            <span id="gauge-text" class="font-semibold text-emerald-400 tabular-nums">200.0% (Safe)</span>
+                        </div>
+                        <div class="w-full h-4 bg-slate-900 rounded-full overflow-hidden relative border border-slate-800">
+                            <div class="absolute top-0 bottom-0 left-[41.6%] w-0.5 bg-rose-500 z-10" title="125% Liquidation Line"></div>
+                            <div class="absolute top-0 bottom-0 left-[50%] w-0.5 bg-amber-400 z-10" title="150% Minimum Mint Ratio"></div>
+                            <div id="gauge-bar" class="h-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all duration-300 rounded-full" style="width: 66.6%;"></div>
+                        </div>
+                        <div class="flex justify-between text-[11px] font-mono text-slate-500">
+                            <span>0%</span>
+                            <span class="text-rose-400">125% Liq</span>
+                            <span class="text-amber-400">150% MCR</span>
+                            <span>300%+</span>
+                        </div>
+                    </div>
+
+                    <!-- Interactive Vault Controls -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                        <div class="bg-slate-950/75 border border-slate-800/90 rounded-xl p-4 space-y-3">
+                            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400 block">Manage BSV Collateral</label>
+                            <div class="flex items-center gap-2">
+                                <input id="input-bsv-delta" type="number" step="0.5" min="0.1" value="1.0" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-amber-500 tabular-nums">
+                                <span class="text-xs font-mono text-slate-400">BSV</span>
+                            </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button onclick="modifyCollateral(1)" class="py-2.5 px-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-semibold transition">
+                                    + Deposit BSV
+                                </button>
+                                <button onclick="modifyCollateral(-1)" class="py-2.5 px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition">
+                                    - Withdraw BSV
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="bg-slate-950/75 border border-slate-800/90 rounded-xl p-4 space-y-3">
+                            <label class="text-xs font-semibold uppercase tracking-wider text-slate-400 block">Mint / Repay RPPU Debt</label>
+                            <div class="flex items-center gap-2">
+                                <input id="input-rppu-delta" type="number" step="10" min="1" value="25" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm font-mono text-white focus:outline-none focus:border-amber-500 tabular-nums">
+                                <span class="text-xs font-mono text-slate-400">RPPU</span>
+                            </div>
+                            <div class="grid grid-cols-2 gap-2">
+                                <button onclick="modifyDebt(1)" class="py-2.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-xs font-semibold transition">
+                                    + Mint RPPU
+                                </button>
+                                <button onclick="modifyDebt(-1)" class="py-2.5 px-3 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold transition">
+                                    - Repay RPPU
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Permissionless Liquidation Alert Banner -->
+                    <div id="liquidation-panel" class="hidden bg-rose-950/60 border border-rose-500/50 rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                        <div class="space-y-1">
+                            <h3 class="text-sm font-bold text-rose-300 flex items-center gap-2">
+                                ⚠️ Vault Under-Collateralized (&lt; 125%)
+                            </h3>
+                            <p class="text-xs text-rose-200/80">
+                                Anyone can execute <code class="font-mono text-rose-100">RppuVault.liquidate()</code> to repay the RPPU debt and claim collateral + <span class="font-semibold">5% BSV keeper bonus</span>.
+                            </p>
+                        </div>
+                        <button onclick="executeLiquidation()" class="shrink-0 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-950 transition">
+                            Liquidate Vault (+5% Bonus)
+                        </button>
+                    </div>
+
+                    <!-- Transaction Execution Log -->
+                    <div class="space-y-2 pt-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-semibold uppercase tracking-wider text-slate-400">Simulated Layer-1 State Transition Log</span>
+                            <button onclick="resetVault()" class="text-xs text-slate-400 hover:text-amber-400 transition underline">Reset Vault</button>
+                        </div>
+                        <div id="tx-log" class="bg-slate-950/90 border border-slate-800/90 rounded-xl p-3 font-mono text-xs text-slate-300 space-y-1.5 max-h-36 overflow-y-auto">
+                            <div class="text-slate-500">[Init] Vault initialized. Syncing live market rates...</div>
+                        </div>
+                    </div>
+
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Live Feed & Simulation Engine -->
+    <script>
+        const GENESIS_CPI = 257.971;
+        const MCR_RATIO = 1.50;
+        const LIQ_RATIO = 1.25;
+        const LIQ_BONUS = 0.05;
+        const MERKLE_ROOT = "a3f1c8d9e2b4071569823410fedcba9876543210fedcba9876543210abcdef12";
+
+        const state = {
+            isLiveMode: true,
+            currentCpi: 325.8,
+            bsvUsdSpot: 50.0,
+            btcUsdSpot: 95000.0,
+            goldUsdSpot: 2720.0,
+            homeUsdSpot: 422000.0,
+            vaultBsv: 5.0316,
+            vaultRppu: 100.0,
+            lastHexPayload: "",
+            lastSyncSource: "Connecting..."
+        };
+
+        const sliderCpi = document.getElementById('slider-cpi');
+        const sliderBsv = document.getElementById('slider-bsv');
+
+        function showToast(message, icon = "ℹ️") {
+            const toast = document.getElementById('toast');
+            document.getElementById('toast-msg').textContent = message;
+            document.getElementById('toast-icon').textContent = icon;
+            toast.classList.remove('hidden');
+            clearTimeout(window._toastTimer);
+            window._toastTimer = setTimeout(() => toast.classList.add('hidden'), 3500);
+        }
+
+        function logTx(msg, colorClass = "text-slate-300") {
+            const logEl = document.getElementById('tx-log');
+            const time = new Date().toLocaleTimeString([], { hour12: false });
+            const line = document.createElement('div');
+            line.className = colorClass;
+            line.textContent = `[${time}] ${msg}`;
+            logEl.prepend(line);
+        }
+
+        function setModeBadge(isLive) {
+            state.isLiveMode = isLive;
+            const badge = document.getElementById('live-status-badge');
+            const text = document.getElementById('live-status-text');
+            if (isLive) {
+                badge.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/25";
+                text.textContent = "LIVE FEED";
+            } else {
+                badge.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/10 text-amber-400 border border-amber-500/25";
+                text.textContent = "SIMULATION";
+            }
+        }
+
+        /**
+         * Fetches real-time BSV/USD & BTC/USD market data from public APIs
+         * (WhatsOnChain + CoinGecko) with automatic fallback.
+         */
+        async function syncLiveFeeds(manualTrigger = false) {
+            let bsvRate = null;
+            let btcRate = null;
+            let sourceUsed = [];
+
+            // 1. Fetch live BSV/USD from WhatsOnChain
+            try {
+                const wocResp = await fetch('https://api.whatsonchain.com/v1/bsv/main/exchangerate');
+                if (wocResp.ok) {
+                    const wocData = await wocResp.json();
+                    const parsed = parseFloat(wocData.rate);
+                    if (!isNaN(parsed) && parsed > 0) {
+                        bsvRate = parsed;
+                        sourceUsed.push("WhatsOnChain");
+                    }
+                }
+            } catch (e) {
+                console.warn("WhatsOnChain fetch skipped:", e);
+            }
+
+            // 2. Fetch live BSV/USD & BTC/USD from CoinGecko
+            try {
+                const cgResp = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin-cash-sv,bitcoin&vs_currencies=usd');
+                if (cgResp.ok) {
+                    const cgData = await cgResp.json();
+                    const cgBsv = parseFloat(cgData?.['bitcoin-cash-sv']?.usd);
+                    const cgBtc = parseFloat(cgData?.['bitcoin']?.usd);
+                    if (!isNaN(cgBsv) && cgBsv > 0) {
+                        bsvRate = bsvRate ? (bsvRate + cgBsv) / 2 : cgBsv;
+                        sourceUsed.push("CoinGecko");
+                    }
+                    if (!isNaN(cgBtc) && cgBtc > 0) {
+                        btcRate = cgBtc;
+                    }
+                }
+            } catch (e) {
+                console.warn("CoinGecko fetch skipped:", e);
+            }
+
+            if (bsvRate) {
+                state.bsvUsdSpot = Number(bsvRate.toFixed(2));
+                sliderBsv.value = Math.min(250, Math.max(15, state.bsvUsdSpot));
+            }
+            if (btcRate) {
+                state.btcUsdSpot = btcRate;
+            }
+
+            // Use current real-world US CPI baseline (~325.8)
+            state.currentCpi = 325.8;
+            sliderCpi.value = state.currentCpi;
+
+            // Calibrate initial vault to healthy 200% on initial live load
+            if (!window._initialCalibrated) {
+                const drift = state.currentCpi / GENESIS_CPI;
+                state.vaultBsv = (state.vaultRppu * drift * 2.0) / state.bsvUsdSpot;
+                window._initialCalibrated = true;
+            }
+
+            setModeBadge(true);
+            const nowStr = new Date().toLocaleTimeString([], { hour12: false });
+            const srcLabel = sourceUsed.length > 0 ? sourceUsed.join(" + ") : "Cached Reference";
+            document.getElementById('feed-timestamp').textContent =
+                `Live Sync (${srcLabel}) • Updated ${nowStr} • BSV $${state.bsvUsdSpot.toFixed(2)}`;
+
+            if (manualTrigger) {
+                showToast(`Synced live BSV ($${state.bsvUsdSpot.toFixed(2)}) via ${srcLabel}`, "📡");
+                logTx(`LIVE ORACLE SYNC: BSV/USD = $${state.bsvUsdSpot.toFixed(2)} (${srcLabel})`, "text-emerald-400");
+            }
+
+            updateDashboard();
+        }
+
+        function toBigEndian64Hex(num) {
+            const big = BigInt(Math.max(0, Math.round(num)));
+            return big.toString(16).padStart(16, '0');
+        }
+
+        function computeProtocolMetrics() {
+            const driftFactor = state.currentCpi / GENESIS_CPI;
+            const retainedPower = 1 / driftFactor;
+            const inflationPct = (driftFactor - 1) * 100;
+            const satsPerRealUsd = Math.floor((driftFactor * 1e8) / state.bsvUsdSpot);
+
+            const timestamp = Math.floor(Date.now() / 1000);
+            const hexBody =
+                toBigEndian64Hex(timestamp) +
+                toBigEndian64Hex(GENESIS_CPI * 1e6) +
+                toBigEndian64Hex(state.currentCpi * 1e6) +
+                toBigEndian64Hex(driftFactor * 1e8) +
+                toBigEndian64Hex(state.bsvUsdSpot * 1e6) +
+                toBigEndian64Hex(satsPerRealUsd) +
+                MERKLE_ROOT;
+
+            state.lastHexPayload = "49444f500102" + hexBody;
+
+            return {
+                driftFactor,
+                retainedPower,
+                inflationPct,
+                satsPerRealUsd,
+                hexBody
+            };
+        }
+
+        function updateDashboard() {
+            const metrics = computeProtocolMetrics();
+
+            document.getElementById('label-cpi').textContent = state.currentCpi.toFixed(3);
+            document.getElementById('label-bsv').textContent = `$${state.bsvUsdSpot.toFixed(2)}`;
+
+            // 3-Pillar Strip
+            document.getElementById('strip-drift').textContent = `${metrics.driftFactor.toFixed(4)}×`;
+            const simulatedRvci = 100 + (metrics.driftFactor - 1) * 57.4;
+            document.getElementById('strip-rvci').textContent = simulatedRvci.toFixed(2);
+
+            // KPI Cards
+            document.getElementById('kpi-nominal').textContent = `$${metrics.driftFactor.toFixed(4)}`;
+            const pctSign = metrics.inflationPct >= 0 ? "+" : "";
+            document.getElementById('kpi-inflation-pct').textContent = `${pctSign}${metrics.inflationPct.toFixed(2)}%`;
+            document.getElementById('kpi-purchasing-power').textContent = `$${metrics.retainedPower.toFixed(4)}`;
+            document.getElementById('kpi-sats-per-rppu').textContent = metrics.satsPerRealUsd.toLocaleString();
+            document.getElementById('kpi-live-bsv-sub').textContent = `At BSV spot: $${state.bsvUsdSpot.toFixed(2)} / BSV`;
+
+            // Reality Lens Asset Prices in RPPU
+            document.getElementById('asset-bsv-rppu').textContent = `${(state.bsvUsdSpot / metrics.driftFactor).toFixed(2)} RPPU`;
+            document.getElementById('asset-bsv-usd').textContent = `Nominal: $${state.bsvUsdSpot.toFixed(2)} USD`;
+
+            document.getElementById('asset-btc-rppu').textContent = `${Math.round(state.btcUsdSpot / metrics.driftFactor).toLocaleString()} RPPU`;
+            document.getElementById('asset-btc-usd').textContent = `Nominal: $${Math.round(state.btcUsdSpot).toLocaleString()} USD`;
+
+            document.getElementById('asset-gold-rppu').textContent = `${Math.round(state.goldUsdSpot / metrics.driftFactor).toLocaleString()} RPPU`;
+            document.getElementById('asset-gold-usd').textContent = `Nominal: $${state.goldUsdSpot.toLocaleString()} USD`;
+
+            document.getElementById('asset-home-rppu').textContent = `${Math.round(state.homeUsdSpot / metrics.driftFactor).toLocaleString()} RPPU`;
+            document.getElementById('asset-home-usd').textContent = `Nominal: $${state.homeUsdSpot.toLocaleString()} USD`;
+
+            // OP_RETURN Hex
+            document.getElementById('hex-body').textContent = metrics.hexBody;
+
+            // Converter
+            updateConverter(metrics);
+
+            // Treasury Vault
+            const collateralUsd = state.vaultBsv * state.bsvUsdSpot;
+            const debtUsd = state.vaultRppu * metrics.driftFactor;
+            const collateralRatio = debtUsd > 0 ? (collateralUsd / debtUsd) : Infinity;
+            const crPercent = debtUsd > 0 ? (collateralRatio * 100) : 999;
+
+            const maxRppuAtMcr = collateralUsd / (MCR_RATIO * metrics.driftFactor);
+            const availableToMint = Math.max(0, maxRppuAtMcr - state.vaultRppu);
+            const liqPrice = state.vaultRppu > 0
+                ? (LIQ_RATIO * state.vaultRppu * metrics.driftFactor) / state.vaultBsv
+                : 0;
+
+            document.getElementById('vault-bsv-amount').textContent = `${state.vaultBsv.toFixed(4)} BSV`;
+            document.getElementById('vault-bsv-usd').textContent = `≈ $${collateralUsd.toFixed(2)} USD`;
+            document.getElementById('vault-rppu-debt').textContent = `${state.vaultRppu.toFixed(2)} RPPU`;
+            document.getElementById('vault-debt-usd').textContent = `≈ $${debtUsd.toFixed(2)} USD`;
+            document.getElementById('vault-mintable').textContent = `+${availableToMint.toFixed(2)} RPPU`;
+            document.getElementById('kpi-liquidation-price').textContent =
+                state.vaultRppu > 0 ? `Liquidation trigger: < $${liqPrice.toFixed(2)} / BSV` : `No active debt (Safe)`;
+
+            // EDRT Benchmark Rate
+            const utilRatio = Math.min(1, state.vaultRppu / 500);
+            const solvencyPen = collateralRatio < 2.0 ? Math.max(0, (2.0 - collateralRatio) * 10) : 0;
+            const realRatePct = 1.0 + (utilRatio * 4.0) + solvencyPen;
+            const nomRatePct = ((1 + realRatePct / 100) * 1.035 - 1) * 100;
+            document.getElementById('strip-edrt').textContent = `${realRatePct.toFixed(2)}% Real / ${nomRatePct.toFixed(2)}% Nom`;
+
+            // Vault Health Gauge
+            const kpiRatioEl = document.getElementById('kpi-collateral-ratio');
+            const kpiBadgeEl = document.getElementById('kpi-vault-badge');
+            const gaugeBar = document.getElementById('gauge-bar');
+            const gaugeText = document.getElementById('gauge-text');
+            const liqPanel = document.getElementById('liquidation-panel');
+
+            const barWidthPct = debtUsd > 0 ? Math.min(100, (crPercent / 300) * 100) : 100;
+            gaugeBar.style.width = `${barWidthPct}%`;
+
+            if (debtUsd === 0) {
+                kpiRatioEl.textContent = "∞";
+                kpiRatioEl.className = "text-2xl sm:text-3xl font-bold font-mono text-emerald-400 tabular-nums";
+                kpiBadgeEl.textContent = "DEBT FREE";
+                kpiBadgeEl.className = "px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
+                gaugeBar.className = "h-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all duration-300 rounded-full";
+                gaugeText.textContent = "∞ (Unencumbered)";
+                gaugeText.className = "font-semibold text-emerald-400 tabular-nums";
+                liqPanel.classList.add('hidden');
+            } else if (collateralRatio < LIQ_RATIO) {
+                kpiRatioEl.textContent = `${crPercent.toFixed(1)}%`;
+                kpiRatioEl.className = "text-2xl sm:text-3xl font-bold font-mono text-rose-400 tabular-nums";
+                kpiBadgeEl.textContent = "LIQUIDATABLE";
+                kpiBadgeEl.className = "px-2 py-0.5 rounded-full text-[11px] font-mono bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse";
+                gaugeBar.className = "h-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-300 rounded-full";
+                gaugeText.textContent = `${crPercent.toFixed(1)}% (CRITICAL < 125%)`;
+                gaugeText.className = "font-semibold text-rose-400 tabular-nums";
+                liqPanel.classList.remove('hidden');
+            } else if (collateralRatio < MCR_RATIO) {
+                kpiRatioEl.textContent = `${crPercent.toFixed(1)}%`;
+                kpiRatioEl.className = "text-2xl sm:text-3xl font-bold font-mono text-amber-400 tabular-nums";
+                kpiBadgeEl.textContent = "AT RISK";
+                kpiBadgeEl.className = "px-2 py-0.5 rounded-full text-[11px] font-mono bg-amber-500/15 text-amber-300 border border-amber-500/30";
+                gaugeBar.className = "h-full bg-gradient-to-r from-amber-500 to-amber-300 transition-all duration-300 rounded-full";
+                gaugeText.textContent = `${crPercent.toFixed(1)}% (Below 150% MCR)`;
+                gaugeText.className = "font-semibold text-amber-400 tabular-nums";
+                liqPanel.classList.add('hidden');
+            } else {
+                kpiRatioEl.textContent = `${crPercent.toFixed(1)}%`;
+                kpiRatioEl.className = "text-2xl sm:text-3xl font-bold font-mono text-emerald-400 tabular-nums";
+                kpiBadgeEl.textContent = "HEALTHY";
+                kpiBadgeEl.className = "px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
+                gaugeBar.className = "h-full bg-gradient-to-r from-emerald-600 to-emerald-400 transition-all duration-300 rounded-full";
+                gaugeText.textContent = `${crPercent.toFixed(1)}% (Healthy >= 150%)`;
+                gaugeText.className = "font-semibold text-emerald-400 tabular-nums";
+                liqPanel.classList.add('hidden');
+            }
+
+            drawProjectionChart(metrics.driftFactor);
+        }
+
+        function updateConverter(precomputedMetrics) {
+            const metrics = precomputedMetrics || computeProtocolMetrics();
+            const rppuVal = Math.max(0, parseFloat(document.getElementById('conv-rppu').value) || 0);
+            const nomUsd = rppuVal * metrics.driftFactor;
+            const bsvNeeded = nomUsd / state.bsvUsdSpot;
+            document.getElementById('conv-usd').textContent = `$${nomUsd.toFixed(2)}`;
+            document.getElementById('conv-bsv').textContent = `${bsvNeeded.toFixed(4)} BSV`;
+        }
+
+        function modifyCollateral(direction) {
+            const delta = parseFloat(document.getElementById('input-bsv-delta').value);
+            if (isNaN(delta) || delta <= 0) {
+                showToast("Enter a valid positive BSV amount.", "⚠️");
+                return;
+            }
+            const metrics = computeProtocolMetrics();
+            const newBsv = state.vaultBsv + (direction * delta);
+
+            if (newBsv <= 0.0001) {
+                showToast("Vault collateral must remain positive.", "⛔");
+                return;
+            }
+
+            if (direction < 0 && state.vaultRppu > 0) {
+                const newCollateralUsd = newBsv * state.bsvUsdSpot;
+                const debtUsd = state.vaultRppu * metrics.driftFactor;
+                if (newCollateralUsd / debtUsd < MCR_RATIO) {
+                    showToast("sCrypt Revert: Withdrawal drops vault below 150% MCR!", "⛔");
+                    logTx(`REVERTED adjustVault(): Withdrawal of ${delta} BSV violates 150% MCR.`, "text-rose-400");
+                    return;
+                }
+            }
+
+            state.vaultBsv = newBsv;
+            const actionLabel = direction > 0 ? `Deposited +${delta} BSV` : `Withdrew -${delta} BSV`;
+            logTx(`SUCCESS adjustVault(): ${actionLabel}. New balance: ${state.vaultBsv.toFixed(4)} BSV.`, "text-emerald-400");
+            showToast(actionLabel, "✅");
+            updateDashboard();
+        }
+
+        function modifyDebt(direction) {
+            const delta = parseFloat(document.getElementById('input-rppu-delta').value);
+            if (isNaN(delta) || delta <= 0) {
+                showToast("Enter a valid positive RPPU amount.", "⚠️");
+                return;
+            }
+            const metrics = computeProtocolMetrics();
+            const newRppu = Math.max(0, state.vaultRppu + (direction * delta));
+
+            if (direction > 0) {
+                const collateralUsd = state.vaultBsv * state.bsvUsdSpot;
+                const newDebtUsd = newRppu * metrics.driftFactor;
+                if (collateralUsd / newDebtUsd < MCR_RATIO) {
+                    showToast("sCrypt Revert: Insufficient BSV collateral for 150% MCR!", "⛔");
+                    logTx(`REVERTED adjustVault(): Minting +${delta} RPPU exceeds 150% MCR limit.`, "text-rose-400");
+                    return;
+                }
+            }
+
+            state.vaultRppu = newRppu;
+            const actionLabel = direction > 0 ? `Minted +${delta} RPPU` : `Repaid -${delta} RPPU`;
+            logTx(`SUCCESS adjustVault(): ${actionLabel}. Outstanding debt: ${state.vaultRppu.toFixed(2)} RPPU.`, "text-amber-300");
+            showToast(actionLabel, "✅");
+            updateDashboard();
+        }
+
+        function executeLiquidation() {
+            const metrics = computeProtocolMetrics();
+            const debtUsd = state.vaultRppu * metrics.driftFactor;
+            const debtInBsv = debtUsd / state.bsvUsdSpot;
+            const seizedBsv = Math.min(state.vaultBsv, debtInBsv * (1 + LIQ_BONUS));
+            const ownerRefundBsv = Math.max(0, state.vaultBsv - seizedBsv);
+
+            logTx(
+                `LIQUIDATED RppuVault.liquidate(): Keeper repaid ${state.vaultRppu.toFixed(2)} RPPU, seized ${seizedBsv.toFixed(4)} BSV (+5% bonus). Owner refunded ${ownerRefundBsv.toFixed(4)} BSV.`,
+                "text-rose-400"
+            );
+            showToast(`Vault liquidated! Keeper earned +5% BSV bonus.`, "⚡");
+
+            state.vaultBsv = ownerRefundBsv > 0.001 ? ownerRefundBsv : 5.0;
+            state.vaultRppu = 0;
+            updateDashboard();
+        }
+
+        function resetVault() {
+            const metrics = computeProtocolMetrics();
+            state.vaultRppu = 100.0;
+            state.vaultBsv = (state.vaultRppu * metrics.driftFactor * 2.0) / state.bsvUsdSpot;
+            logTx(`RESET: Vault re-initialized at 200% collateralization (${state.vaultBsv.toFixed(4)} BSV / 100.00 RPPU).`, "text-sky-400");
+            updateDashboard();
+        }
+
+        function applyScenario(type) {
+            setModeBadge(false);
+            if (type === 'genesis') {
+                state.currentCpi = 257.971;
+                state.bsvUsdSpot = 50.0;
+                state.vaultBsv = 4.0;
+                state.vaultRppu = 100.0;
+                showToast("Simulation: Jan 2020 Genesis Baseline (ΔI = 1.0000)", "📅");
+            } else if (type === 'crash') {
+                state.currentCpi = 340.0;
+                state.bsvUsdSpot = Math.max(15, Number((state.bsvUsdSpot * 0.55).toFixed(2)));
+                showToast(`Simulation: BSV Flash Crash to $${state.bsvUsdSpot.toFixed(2)}!`, "📉");
+            }
+            document.getElementById('feed-timestamp').textContent =
+                `Simulation Mode Active • Tap "↻ Live Market" to restore real-time feeds`;
+            sliderCpi.value = state.currentCpi;
+            sliderBsv.value = state.bsvUsdSpot;
+            updateDashboard();
+        }
+
+        function copyHexPayload() {
+            const tempInput = document.createElement('textarea');
+            tempInput.value = state.lastHexPayload;
+            document.body.appendChild(tempInput);
+            tempInput.select();
+            document.execCommand('copy');
+            document.body.removeChild(tempInput);
+            showToast("Copied 86-byte OP_RETURN hex payload to clipboard!", "📋");
+        }
+
+        function drawProjectionChart(currentDrift) {
+            const canvas = document.getElementById('driftCanvas');
+            const rect = canvas.parentElement.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = rect.width * dpr;
+            canvas.height = rect.height * dpr;
+
+            const ctx = canvas.getContext('2d');
+            ctx.scale(dpr, dpr);
+            const w = rect.width;
+            const h = rect.height;
+
+            ctx.clearRect(0, 0, w, h);
+
+            const padL = 38, padR = 16, padT = 18, padB = 24;
+            const plotW = w - padL - padR;
+            const plotH = h - padT - padB;
+
+            ctx.strokeStyle = '#1e293b';
+            ctx.lineWidth = 1;
+            for (let i = 0; i <= 4; i++) {
+                const y = padT + (plotH / 4) * i;
+                ctx.beginPath();
+                ctx.moveTo(padL, y);
+                ctx.lineTo(w - padR, y);
+                ctx.stroke();
+            }
+
+            const years = 10;
+            const rate = 0.035;
+            const maxVal = Math.max(1.8, currentDrift * Math.pow(1 + rate, years));
+            const minVal = 0.5;
+
+            const getY = (val) => padT + plotH - ((val - minVal) / (maxVal - minVal)) * plotH;
+            const getX = (yr) => padL + (yr / years) * plotW;
+
+            ctx.fillStyle = '#64748b';
+            ctx.font = '10px JetBrains Mono';
+            ctx.fillText(`$${maxVal.toFixed(2)}`, 4, padT + 4);
+            ctx.fillText(`$1.00`, 4, getY(1.0) + 3);
+            ctx.fillText(`$0.60`, 4, getY(0.6) + 3);
+
+            const gradAmber = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+            gradAmber.addColorStop(0, 'rgba(234, 179, 0, 0.25)');
+            gradAmber.addColorStop(1, 'rgba(234, 179, 0, 0.0)');
+
+            ctx.beginPath();
+            for (let yr = 0; yr <= years; yr++) {
+                const val = currentDrift * Math.pow(1 + rate, yr);
+                const x = getX(yr);
+                const y = getY(val);
+                if (yr === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.lineTo(getX(years), padT + plotH);
+            ctx.lineTo(getX(0), padT + plotH);
+            ctx.closePath();
+            ctx.fillStyle = gradAmber;
+            ctx.fill();
+
+            ctx.strokeStyle = '#EAB300';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            for (let yr = 0; yr <= years; yr++) {
+                const val = currentDrift * Math.pow(1 + rate, yr);
+                const x = getX(yr);
+                const y = getY(val);
+                if (yr === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+
+            ctx.strokeStyle = '#F43F5E';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            for (let yr = 0; yr <= years; yr++) {
+                const val = (1 / currentDrift) / Math.pow(1 + rate, yr);
+                const x = getX(yr);
+                const y = getY(Math.max(minVal, val));
+                if (yr === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            const endRppuY = getY(currentDrift * Math.pow(1 + rate, years));
+            const endCashY = getY(Math.max(minVal, (1 / currentDrift) / Math.pow(1 + rate, years)));
+            ctx.fillStyle = '#EAB300';
+            ctx.beginPath(); ctx.arc(getX(years), endRppuY, 3.5, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#F43F5E';
+            ctx.beginPath(); ctx.arc(getX(years), endCashY, 3.5, 0, Math.PI * 2); ctx.fill();
+        }
+
+        sliderCpi.addEventListener('input', (e) => {
+            setModeBadge(false);
+            state.currentCpi = parseFloat(e.target.value);
+            document.getElementById('feed-timestamp').textContent = `Simulation Mode Active • Tap "↻ Live Market" to restore`;
+            updateDashboard();
+        });
+
+        sliderBsv.addEventListener('input', (e) => {
+            setModeBadge(false);
+            state.bsvUsdSpot = parseFloat(e.target.value);
+            document.getElementById('feed-timestamp').textContent = `Simulation Mode Active • Tap "↻ Live Market" to restore`;
+            updateDashboard();
+        });
+
+        window.addEventListener('resize', () => {
+            const metrics = computeProtocolMetrics();
+            drawProjectionChart(metrics.driftFactor);
+        });
+
+        // Boot up live feeds immediately & refresh every 60 seconds
+        window.onload = function() {
+            updateDashboard();
+            syncLiveFeeds(false);
+            setInterval(() => {
+                if (state.isLiveMode) {
+                    syncLiveFeeds(false);
+                }
+            }, 60000);
+        };
+    </script>
+</body>
+</html>
